@@ -13,38 +13,43 @@ def finding_regressions(results):
             yield f"{path}: {finding['category']}"
 
 
-def delta_metadata(document, expected):
-    metadata = document["metadata"]
-    actual = metadata["checked-file-count"]
-    if actual != expected or metadata["code-health-eligible-file-count"] != actual:
-        raise ValueError(f"CodeScene delta checked {actual} of {expected} expected files")
-    allowed = {"no-issues-found", "issues-found"} if expected else {"no-issues-found", "no-files-modified"}
-    results = document["results"]
-    if metadata["status"] not in allowed or not isinstance(results, list):
-        raise ValueError(f"Unexpected CodeScene delta status: {metadata['status']}")
-    if (metadata["status"] == "issues-found") != bool(results):
-        raise ValueError("CodeScene delta status disagrees with its findings")
+def check_findings(status, results, expected):
+    supported = {
+        ("no-files-modified", False, False),
+        ("no-issues-found", False, False),
+        ("no-issues-found", False, True),
+        ("issues-found", True, True),
+    }
+    if (status, bool(results), bool(expected)) not in supported:
+        raise ValueError(f"CodeScene delta status disagrees with its findings: {status}")
     regressions = list(finding_regressions(results))
     if regressions:
         raise ValueError(f"CodeScene delta reported regressions: {', '.join(regressions)}")
 
 
-def changed_paths(baseline, head):
-    args = ("--cached",) if head is None else (baseline, head)
-    modified = git_names("diff", *args, "--name-only", "--no-renames", "--diff-filter=ACMRT", "-z", "--")
-    return [path for path in modified if is_source(path)]
+def delta_metadata(document, expected):
+    metadata = document["metadata"]
+    counts = (metadata["checked-file-count"], metadata["code-health-eligible-file-count"])
+    if counts != (expected, expected):
+        raise ValueError(f"CodeScene delta counts {counts} did not cover {expected} files")
+    results = document["results"]
+    if not isinstance(results, list):
+        raise ValueError("CodeScene delta results must be a list")
+    check_findings(metadata["status"], results, expected)
 
 
-def earlier_paths(baseline, head, names):
-    args = ("--cached",) if head is None else (baseline, head)
-    entries = iter(git_names("diff", *args, "--name-status", "--find-renames", "--diff-filter=CMRT", "-z", "--"))
-    renamed = {}
+def source_changes(comparison):
+    changes = {}
+    entries = iter(git_names("diff", *comparison, "--name-status", "--find-renames", "--diff-filter=ACMRT", "-z", "--"))
     for status in entries:
         original = next(entries)
         destination = next(entries) if status.startswith(("R", "C")) else original
-        if destination in names and is_source(original):
-            renamed[destination] = original
-    return renamed
+        changes[destination] = None if status == "A" else original
+    return {path: former for path, former in changes.items() if is_source(path)}
+
+
+def earlier_sources(changes):
+    return {path: former for path, former in changes.items() if former is not None and is_source(former)}
 
 
 def check_unstaged(paths):
@@ -53,12 +58,9 @@ def check_unstaged(paths):
         raise ValueError("Stage the complete source changes before comparing scores")
 
 
-def compare_scores(baseline, head, paths):
-    if head is None:
-        check_unstaged(paths)
-    earlier = earlier_paths(baseline, head, paths)
+def compare_scores(baseline, head, earlier):
     prior = review(sorted({f"{baseline}:./{path}" for path in earlier.values()}))
-    current_paths = {path: path if head is None else f"{head}:./{path}" for path in earlier}
+    current_paths = {path: f"{head}:./{path}" if head else path for path in earlier}
     current = review(list(current_paths.values()))
     for path, original in earlier.items():
         previous = score(prior[f"{baseline}:./{original}"]["score"], original)
@@ -68,8 +70,11 @@ def compare_scores(baseline, head, paths):
 
 
 def delta(baseline, head):
-    paths = changed_paths(baseline, head)
-    comparison = ("--staged",) if head is None else (baseline, head)
+    git_comparison = (baseline, head) if head else ("--cached", baseline)
+    cs_comparison = (baseline, head) if head else ("--staged",)
+    paths = source_changes(git_comparison)
+    if head is None:
+        check_unstaged(paths)
     if paths:
         filters = ("--file-list", "-", "--null")
         data = ("\0".join(paths) + "\0").encode()
@@ -77,7 +82,7 @@ def delta(baseline, head):
         filters = ("--file", "__fig2slint_no_scorable_change__")
         data = None
     report = run("cs", "delta", "--error-on-warnings", "--output-format", "json", "--include-metadata",
-                 *filters, *comparison, data=data)
+                 *filters, *cs_comparison, data=data)
     delta_metadata(json.loads(report), len(paths))
-    compare_scores(baseline, head, paths)
+    compare_scores(baseline, head, earlier_sources(paths))
     print(f"CodeScene delta verified {len(paths)} changed files")
