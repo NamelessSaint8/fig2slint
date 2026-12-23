@@ -44,12 +44,12 @@ def source_changes(comparison):
     for status in entries:
         original = next(entries)
         destination = next(entries) if status.startswith(("R", "C")) else original
-        changes[destination] = None if status == "A" else original
+        changes[destination] = "" if status == "A" else original
     return {path: former for path, former in changes.items() if is_source(path)}
 
 
 def earlier_sources(changes):
-    return {path: former for path, former in changes.items() if former is not None and is_source(former)}
+    return {path: former for path, former in changes.items() if is_source(former)}
 
 
 def check_unstaged(paths):
@@ -70,11 +70,14 @@ def compare_scores(baseline, head, earlier):
 
 
 def delta(baseline, head):
-    git_comparison = (baseline, head) if head else ("--cached", baseline)
-    cs_comparison = (baseline, head) if head else ("--staged",)
-    paths = source_changes(git_comparison)
     if head is None:
+        baseline = "HEAD"
+        comparison = ("--staged",)
+        paths = source_changes(("--cached",))
         check_unstaged(paths)
+    else:
+        comparison = (baseline, head)
+        paths = source_changes(comparison)
     if paths:
         filters = ("--file-list", "-", "--null")
         data = ("\0".join(paths) + "\0").encode()
@@ -82,7 +85,7 @@ def delta(baseline, head):
         filters = ("--file", "__fig2slint_no_scorable_change__")
         data = None
     report = run("cs", "delta", "--error-on-warnings", "--output-format", "json", "--include-metadata",
-                 *filters, *cs_comparison, data=data)
+                 *filters, *comparison, data=data)
     delta_metadata(json.loads(report), len(paths))
     compare_scores(baseline, head, earlier_sources(paths))
     print(f"CodeScene delta verified {len(paths)} changed files")
