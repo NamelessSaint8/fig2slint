@@ -1,6 +1,6 @@
 //! Validate design assets and give every emitted resource a content-addressed path.
 use anyhow::{Context, Result, bail, ensure};
-use fig2slint_core::{Asset, Files, MAX_ASSET};
+use fig2slint_core::{Asset, Files, MAX_ASSET, VectorOutput};
 use image::{ImageFormat, ImageReader};
 use roxmltree::{Document, Node, ParsingOptions};
 use sha2::{Digest, Sha256};
@@ -20,7 +20,7 @@ pub enum Resource {
     },
 }
 
-pub fn prepare(asset: &Asset, files: &mut Files) -> Result<Resource> {
+pub fn prepare(asset: &Asset, files: &mut Files, vector: VectorOutput) -> Result<Resource> {
     ensure!(
         !asset.bytes.is_empty() && asset.bytes.len() <= MAX_ASSET,
         "asset is empty or exceeds the byte limit"
@@ -28,7 +28,9 @@ pub fn prepare(asset: &Asset, files: &mut Files) -> Result<Resource> {
     let extension = match asset.format.as_str() {
         "svg" => {
             let svg = svg(&asset.bytes)?;
-            if let Some(path) = native_path(&svg) {
+            if matches!(vector, VectorOutput::Native)
+                && let Some(path) = native_path(&svg)
+            {
                 return Ok(path);
             }
             "svg"
@@ -256,13 +258,15 @@ mod tests {
         );
         let mut output = Files::new();
         assert!(matches!(
-            prepare(&plain, &mut output).unwrap(),
+            prepare(&plain, &mut output, VectorOutput::Native).unwrap(),
             Resource::Path { .. }
         ));
-        let Resource::File(first) = prepare(&layered, &mut output).unwrap() else {
+        let Resource::File(first) = prepare(&layered, &mut output, VectorOutput::Native).unwrap()
+        else {
             panic!("expected an asset")
         };
-        let Resource::File(second) = prepare(&layered, &mut output).unwrap() else {
+        let Resource::File(second) = prepare(&layered, &mut output, VectorOutput::Native).unwrap()
+        else {
             panic!("expected an asset")
         };
         assert_eq!(first, second);
@@ -279,7 +283,7 @@ mod tests {
         ] {
             let mut output = Files::new();
             let a = asset(&format!(r#"<svg viewBox="0 0 10 10">{markup}</svg>"#));
-            assert!(prepare(&a, &mut output).is_err());
+            assert!(prepare(&a, &mut output, VectorOutput::Native).is_err());
             assert!(output.is_empty());
         }
     }

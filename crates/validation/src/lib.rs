@@ -70,7 +70,8 @@ impl Platform for SoftwarePlatform {
     }
 }
 
-pub fn render(path: &Path, component: &str, width: u32, height: u32, output: &Path) -> Result<()> {
+pub fn render(path: &Path, component: &str, size: (u32, u32), output: &Path) -> Result<()> {
+    let (width, height) = size;
     check_dimensions(width, height)?;
     let compiled = compile(path);
     ensure!(

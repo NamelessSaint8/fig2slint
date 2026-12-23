@@ -79,4 +79,4 @@ python3 scripts/visual-check.py /tmp/fig2slint-visual --max-mean-error 0.03
 
 Use `scripts/make-fixture.py new.figcraft` to build the example design through the FigCraft command API. Newly created designs receive fresh layer GUIDs. The checked-in fixture keeps its original IDs so regeneration and sync tests can compare outputs.
 
-See [architecture and discovery](docs/architecture.md) and [visual verification](docs/verification.md).
+See [architecture and discovery](docs/architecture.md), [quality gates](docs/quality.md), [installation and distribution](docs/distribution.md), and [visual verification](docs/verification.md).

@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Build a portable ZIP and write its SHA-256 sidecar."""
+import argparse
+import hashlib
+from pathlib import Path
+import zipfile
+
+
+def bundle(archive, files):
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(archive, mode="x", compression=zipfile.ZIP_DEFLATED) as output:
+        for source, destination in files:
+            output.write(source, Path(archive.stem) / destination)
+    checksum = archive.with_name(archive.name + ".sha256")
+    with archive.open("rb") as stream:
+        checksum.write_text(f"{hashlib.file_digest(stream, 'sha256').hexdigest()}  {archive.name}\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path)
+    payload = parser.add_mutually_exclusive_group(required=True)
+    payload.add_argument("--binary", type=Path)
+    payload.add_argument("--plugin", type=Path)
+    parser.add_argument("--sbom", type=Path, required=True)
+    options = parser.parse_args()
+    files = [(Path("docs/distribution.md"), "INSTALL.md"), (options.sbom, "fig2slint.cdx.json")]
+    if options.binary:
+        files.append((options.binary, options.binary.name))
+    else:
+        for name in ("figcraft-plugin.json", "fig2slint_plugin.wasm"):
+            files.append((options.plugin / name, name))
+        for resource in sorted((options.plugin / "assets").rglob("*")):
+            if resource.is_file():
+                files.append((resource, resource.relative_to(options.plugin)))
+    bundle(options.archive, files)
+
+
+if __name__ == "__main__":
+    main()

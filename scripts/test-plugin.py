@@ -19,9 +19,9 @@ def step(command, **params):
     return {"command": command, "params": params}
 
 
-def exercise():
+def exercise(manifest):
     return [
-        step("plugin.import", path=str(PLUGIN)),
+        step("plugin.import", path=str(manifest)),
         step("plugin.run", id=ID),
         step("plugin.event", id=ID, control="scope", value="Project"),
         step("plugin.event", id=ID, control="preview"),
@@ -59,47 +59,61 @@ def desktop(app, steps, sandbox):
         port = probe.getsockname()[1]
     env = {**os.environ, "FIGCRAFT_CONFIG_DIR": str(sandbox)}
     log_path = sandbox / "app.log"
-    with log_path.open("w") as log:
-        proc = subprocess.Popen([
-            app, "--fresh", "--control", str(port), str(FIXTURE),
-            "--automation-read-root", str(ROOT), "--automation-write-root", str(sandbox),
-        ], env=env, stdout=log, stderr=log)
+    arguments = [
+        app, "--fresh", "--control", str(port), str(FIXTURE),
+        "--automation-read-root", str(ROOT),
+        "--automation-read-root", str(Path(steps[0]["params"]["path"]).parent),
+        "--automation-write-root", str(sandbox),
+    ]
+    with log_path.open("w") as log, subprocess.Popen(arguments, env=env, stdout=log, stderr=log) as proc:
         try:
-            token_path = sandbox / "control" / f"{port}.token"
-            deadline = time.monotonic() + 15
-            while not token_path.exists() and time.monotonic() < deadline and proc.poll() is None:
-                time.sleep(0.1)
-            if not token_path.exists():
-                raise RuntimeError(f"FigCraft did not open its test control channel: {log_path.read_text()[-1500:]}")
-            with socket.create_connection(("127.0.0.1", port), timeout=15) as client, client.makefile("rwb") as stream:
-                token = token_path.read_text().strip()
-                results = []
-                for i, request in enumerate(steps):
-                    message = {"id": i + 1, "method": "engine.execute", "params": request}
-                    if i == 0:
-                        message["token"] = token
-                    stream.write(json.dumps(message).encode() + b"\n")
-                    stream.flush()
-                    reply = json.loads(stream.readline())
-                    if not reply.get("ok"):
-                        raise RuntimeError(reply["error"])
-                    results.append(reply["result"])
-                return results
+            token = wait_for_desktop(proc, sandbox / "control" / f"{port}.token", log_path)
+            with socket.create_connection(("127.0.0.1", port), timeout=15) as client:
+                return control_session(client, token, steps)
         finally:
             if proc.poll() is None:
                 proc.terminate()
                 proc.wait(timeout=5)
 
 
+def wait_for_desktop(proc, token_path, log_path):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if token_path.is_file():
+            return token_path.read_text().strip()
+        if proc.poll() is not None:
+            break
+        time.sleep(0.1)
+    raise RuntimeError(f"FigCraft did not open its test control channel: {log_path.read_text()[-1500:]}")
+
+
+def control_session(client, token, steps):
+    results = []
+    with client.makefile("rwb") as stream:
+        for index, request in enumerate(steps):
+            message = {"id": index + 1, "method": "engine.execute", "params": request}
+            if index == 0:
+                message["token"] = token
+            stream.write(json.dumps(message).encode() + b"\n")
+            stream.flush()
+            reply = json.loads(stream.readline())
+            if not reply.get("ok"):
+                raise RuntimeError(reply["error"])
+            results.append(reply["result"])
+    return results
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--figcraft-cli", default=os.environ.get("FIGCRAFT_CLI", "/Applications/FigCraft.app/Contents/MacOS/figcraft-cli"))
     parser.add_argument("--desktop", metavar="FIGCRAFT_EXECUTABLE")
+    parser.add_argument("--manifest", type=Path, default=PLUGIN)
     options = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp).resolve()
         try:
-            results = desktop(options.desktop, exercise(), path) if options.desktop else headless(options.figcraft_cli, exercise(), path)
+            steps = exercise(options.manifest.resolve())
+            results = desktop(options.desktop, steps, path) if options.desktop else headless(options.figcraft_cli, steps, path)
             check(results, options.desktop)
         except subprocess.CalledProcessError as error:
             raise SystemExit(error.stderr + error.stdout)

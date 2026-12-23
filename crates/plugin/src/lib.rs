@@ -2,7 +2,7 @@
 #[cfg(target_arch = "wasm32")]
 mod guest {
     use anyhow::{Context, Result, ensure};
-    use fig2slint_core::{Mapping, Request, Scope};
+    use fig2slint_core::{AssetOptions, Mapping, Request, Scope, VectorOutput};
     use fig2slint_figcraft::{Bundle, Call, inspect_calls};
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
@@ -79,11 +79,13 @@ mod guest {
             json!({"type":"select","name":"scope","label":"Export scope","options":["Selection","Screen","Page","Project","Components","Tokens"]}),
             json!({"type":"text","name":"target","label":"Screen or page name / ID"}),
             json!({"type":"boolean","name":"cargo","label":"Generate Cargo project"}),
+            json!({"type":"boolean","name":"omit_raster","label":"Omit embedded raster images"}),
+            json!({"type":"boolean","name":"svg_vectors","label":"Keep vectors as SVG files"}),
             json!({"type":"text","name":"mapping","label":"Mapping JSON by layer ID or name"}),
             json!({"type":"number","name":"line","label":"First preview line","min":1,"max":10000}),
             json!({"type":"button","name":"preview","label":"Preview code"}),
             json!({"type":"button","name":"warnings","label":"Warnings"}),
-            json!({"type":"button","name":"save","label":"Save snapshot…"}),
+            json!({"type":"button","name":"save","label":"Choose snapshot destination…"}),
             json!({"type":"button","name":"validation","label":"Validate"}),
             json!({"type":"button","name":"sync","label":"Sync preview"}),
         ];
@@ -156,6 +158,14 @@ mod guest {
             scope,
             generate_project: values["cargo"] == true,
             mappings,
+            assets: AssetOptions {
+                raster: values["omit_raster"] != true,
+                vector: if values["svg_vectors"] == true {
+                    VectorOutput::Svg
+                } else {
+                    VectorOutput::Native
+                },
+            },
         };
         let mut bundle = Bundle::inspected(results, request)?;
         let mut total = 0;

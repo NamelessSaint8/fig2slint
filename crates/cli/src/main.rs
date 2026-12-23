@@ -3,7 +3,7 @@ mod sync;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
-use fig2slint_core::{Id, Mapping, Request, Scope};
+use fig2slint_core::{Id, Mapping, Request, Scope, VectorOutput};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -87,6 +87,12 @@ struct ExportArgs {
     /// Embed a local font file that you have permission to redistribute.
     #[arg(long = "font", value_name = "LICENSED_FONT")]
     fonts: Vec<PathBuf>,
+    /// Preserve vectors as SVG assets even when a native path is available.
+    #[arg(long)]
+    svg_vectors: bool,
+    /// Omit embedded raster images from the generated presentation.
+    #[arg(long)]
+    omit_raster: bool,
     /// Plan changes without writing to the project.
     #[arg(long)]
     dry_run: bool,
@@ -152,7 +158,7 @@ fn run(cli: &Cli) -> Result<u8> {
             height,
             output,
         } => {
-            fig2slint_validation::render(path, component, *width, *height, output)?;
+            fig2slint_validation::render(path, component, (*width, *height), output)?;
             print_value(&json!({"render":output,"width":width,"height":height}));
         }
         Command::Compare {
@@ -187,6 +193,10 @@ fn export(args: &ExportArgs, cli: &Cli) -> Result<u8> {
         bundle.request.scope = scope;
     }
     bundle.request.generate_project |= args.generate_project;
+    bundle.request.assets.raster &= !args.omit_raster;
+    if args.svg_vectors {
+        bundle.request.assets.vector = VectorOutput::Svg;
+    }
     let mappings: BTreeMap<Id, Mapping> = args
         .mappings
         .as_ref()

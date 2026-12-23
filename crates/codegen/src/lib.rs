@@ -56,6 +56,7 @@ pub fn generate(
     }
     let mut generator = Generator {
         design,
+        assets: request.assets,
         files: Files::new(),
         owners: BTreeMap::new(),
         symbols: BTreeMap::new(),
@@ -154,6 +155,7 @@ pub fn embed_font(export: &mut Export, path: String, bytes: Vec<u8>) {
 
 struct Generator<'a> {
     design: &'a Design,
+    assets: AssetOptions,
     files: Files,
     owners: BTreeMap<String, Id>,
     symbols: BTreeMap<Id, Symbol>,
@@ -413,7 +415,9 @@ impl Generator<'_> {
         if let Some(text) = &node.text {
             self.text(node, text, out, depth, scope);
         }
-        if let Some(image) = &node.image {
+        if let Some(image) = &node.image
+            && self.assets.raster
+        {
             let bound = node
                 .image_property
                 .as_ref()
@@ -513,7 +517,7 @@ impl Generator<'_> {
                 .assets
                 .get(key)
                 .ok_or_else(|| anyhow::anyhow!("bytes are unavailable"))
-                .and_then(|asset| prepare(asset, &mut self.files));
+                .and_then(|asset| prepare(asset, &mut self.files, self.assets.vector));
             let result = match result {
                 Ok(value) => Some(value),
                 Err(error) => {
@@ -531,6 +535,9 @@ impl Generator<'_> {
     }
 
     fn image(&mut self, key: &str, node: &str, _out: &mut Source) -> String {
+        if !self.assets.raster {
+            return "@image-url(\"\")".into();
+        }
         match self.resource(key, node) {
             Some(Resource::File(path)) => {
                 format!("@image-url({})", string(&format!("../../../{path}")))
@@ -903,7 +910,7 @@ fn literal(value: &Value) -> Option<String> {
 
 fn scaffold() -> Files {
     [
-        ("Cargo.toml", b"[package]\nname = \"fig2slint-app\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.95\"\n\n[workspace]\n\n[dependencies]\nslint = \"=1.19.1\"\n\n[build-dependencies]\nslint-build = \"=1.19.1\"\n" as &[u8]),
+        ("Cargo.toml", b"[package]\nname = \"fig2slint-app\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.95\"\npublish = false\n\n[workspace]\n\n[dependencies]\nslint = \"=1.19.1\"\n\n[build-dependencies]\nslint-build = \"=1.19.1\"\n" as &[u8]),
         ("build.rs", b"fn main() {\n    let config = slint_build::CompilerConfiguration::new().with_edition((1, 19)).with_style(\"fluent\".into());\n    slint_build::compile_with_config(\"ui/app.slint\", config).expect(\"compile Fig2Slint UI\");\n}\n"),
         ("src/main.rs", b"slint::include_modules!();\n\nfn main() -> Result<(), slint::PlatformError> {\n    let app = App::new()?;\n    // Application integration points. Bind navigation and domain behavior here.\n    app.on_activated(|layer_id| eprintln!(\"Activated {layer_id}\"));\n    app.on_edited(|layer_id, _| eprintln!(\"Edited {layer_id}\"));\n    // Use app.set_active_screen(Screen::<variant>) for programmatic navigation.\n    app.run()\n}\n"),
         ("ui/custom/.gitkeep", b""),
