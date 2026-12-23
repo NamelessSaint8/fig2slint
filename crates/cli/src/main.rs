@@ -96,6 +96,9 @@ struct ExportArgs {
     /// Plan changes without writing to the project.
     #[arg(long)]
     dry_run: bool,
+    /// Compile the design in temporary storage without opening the output directory.
+    #[arg(long, conflicts_with_all = ["dry_run", "diff", "prune"])]
+    validate_only: bool,
     /// Include unified diffs in the results.
     #[arg(long)]
     diff: bool,
@@ -225,6 +228,16 @@ fn export(args: &ExportArgs, cli: &Cli) -> Result<u8> {
         bundle.supplement_vectors(&saved)?;
     }
     let design = bundle.adapt(&mappings)?;
+    let request = Request {
+        mappings,
+        ..bundle.request
+    };
+    if args.validate_only {
+        let export = generate_export(&design, &request, &BTreeMap::new(), &args.fonts)?;
+        let report = validate_export(&export)?;
+        print_value(&json!({"validation":report,"diagnostics":export.diagnostics}));
+        return Ok(if report.valid { 0 } else { 3 });
+    }
     let root = absolute(&args.output)?;
     let _lock = if args.dry_run {
         None
@@ -232,20 +245,16 @@ fn export(args: &ExportArgs, cli: &Cli) -> Result<u8> {
         Some(sync::lock(&root)?)
     };
     let previous = sync::read_manifest(&root)?;
-    let mut export = fig2slint_codegen::generate(
-        &design,
-        &Request {
-            mappings,
-            ..bundle.request
+    let export = generate_export(&design, &request, &previous.symbols, &args.fonts)?;
+    let plan = sync::plan(
+        &root,
+        &previous,
+        &export,
+        sync::SyncOptions {
+            prune: args.prune,
+            diff: args.diff,
         },
-        &previous.symbols,
     )?;
-    for font in &args.fonts {
-        let bytes = bridge::read_bounded(font, fig2slint_core::MAX_ASSET as u64)?;
-        let (path, bytes) = fig2slint_assets::font(bytes)?;
-        fig2slint_codegen::embed_font(&mut export, path, bytes);
-    }
-    let plan = sync::plan(&root, &previous, &export, args.prune, args.diff)?;
     let conflict = plan.conflicts();
     if conflict || args.dry_run {
         output(&plan, &export, cli.json, false, None)?;
@@ -257,6 +266,21 @@ fn export(args: &ExportArgs, cli: &Cli) -> Result<u8> {
     }
     output(&plan, &export, cli.json, report.valid, Some(&report))?;
     Ok(if report.valid { 0 } else { 3 })
+}
+
+fn generate_export(
+    design: &fig2slint_core::Design,
+    request: &Request,
+    symbols: &BTreeMap<Id, fig2slint_codegen::Symbol>,
+    fonts: &[PathBuf],
+) -> Result<fig2slint_codegen::Export> {
+    let mut export = fig2slint_codegen::generate(design, request, symbols)?;
+    for font in fonts {
+        let bytes = bridge::read_bounded(font, fig2slint_core::MAX_ASSET as u64)?;
+        let (path, bytes) = fig2slint_assets::font(bytes)?;
+        fig2slint_codegen::embed_font(&mut export, path, bytes);
+    }
+    Ok(export)
 }
 
 fn validate_export(export: &fig2slint_codegen::Export) -> Result<fig2slint_validation::Report> {

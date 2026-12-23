@@ -66,4 +66,3 @@ def delta(baseline, head):
     delta_metadata(json.loads(report), len(paths))
     compare_scores(baseline, head, paths)
     print(f"CodeScene delta verified {len(paths)} changed files")
-

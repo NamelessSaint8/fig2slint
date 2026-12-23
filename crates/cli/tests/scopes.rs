@@ -290,3 +290,18 @@ fn preserves_controls_without_hiding_degraded_graphics() {
         assert!(messages.contains(&expected), "{messages:?}");
     }
 }
+
+#[test]
+fn compiler_check_never_creates_an_output_directory() {
+    let Some(fixture) = Fixture::open() else {
+        return;
+    };
+    let output = fixture.home.path().join("untouched");
+    let result = fixture.export(
+        &fixture.input,
+        "untouched",
+        &["--frame", "Dashboard", "--validate-only"],
+    );
+    assert_eq!(result["validation"]["valid"], true);
+    assert!(!output.exists());
+}

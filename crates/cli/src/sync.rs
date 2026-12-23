@@ -1,4 +1,6 @@
 use crate::bridge::read_bounded;
+
+mod transaction;
 use anyhow::{Context, Result, bail, ensure};
 use fig2slint_assets::digest;
 use fig2slint_codegen::{Export, Screen, Symbol};
@@ -9,7 +11,6 @@ use similar::TextDiff;
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::Write,
     path::{Component, Path, PathBuf},
 };
 
@@ -109,217 +110,194 @@ pub fn lock(root: &Path) -> Result<File> {
     Ok(file)
 }
 
+#[derive(Clone, Copy)]
+pub struct SyncOptions {
+    pub prune: bool,
+    pub diff: bool,
+}
+
 pub fn plan(
     root: &Path,
     previous: &Manifest,
     export: &Export,
-    prune: bool,
-    diff: bool,
+    options: SyncOptions,
 ) -> Result<Plan> {
     check_dir_tree(root)?;
-    let mut plan = Plan {
-        changes: vec![],
-        steps: vec![],
-        manifest: Manifest {
-            format: FORMAT,
-            symbols: previous.symbols.clone(),
-            files: if prune {
-                BTreeMap::new()
-            } else {
-                previous.files.clone()
-            },
-            screens: if export.files.contains_key("ui/app.slint") || prune {
-                export.screens.clone()
-            } else {
-                previous.screens.clone()
-            },
+    let mut planner = Planner {
+        root,
+        previous,
+        options,
+        plan: Plan {
+            changes: vec![],
+            steps: vec![],
+            manifest: next_manifest(previous, export, options.prune),
         },
     };
-    plan.manifest.symbols.extend(export.symbols.clone());
-    for (path, bytes) in &export.files {
-        ensure!(managed(path), "refusing to manage {path}");
-        let old = read_if_exists(root, path, MAX_INPUT)?;
-        let hash = digest(bytes);
-        let same = old.as_ref().is_some_and(|v| v == bytes);
-        let action = match (&old, previous.files.get(path)) {
-            _ if same => Action::Unchanged,
-            (None, _) => Action::Create,
-            (Some(old), Some(record)) if digest(old) == record.sha256 => Action::Update,
-            _ => Action::Conflict,
-        };
-        plan.change(path, action, old, Some(bytes.clone()), diff);
-        let node = export
-            .owners
-            .get(path)
-            .cloned()
-            .unwrap_or_else(|| "asset".into());
-        plan.manifest
-            .files
-            .insert(path.clone(), Record { node, sha256: hash });
-    }
-    for (path, record) in &previous.files {
-        if export.files.contains_key(path) {
-            continue;
-        }
-        if !prune {
-            plan.change(path, Action::KeepStale, None, None, false);
-            continue;
-        }
-        let old = read_if_exists(root, path, MAX_INPUT)?;
-        if let Some(old) = old {
-            let action = if digest(&old) == record.sha256 {
-                Action::Remove
-            } else {
-                Action::Conflict
-            };
-            plan.change(path, action, Some(old), None, diff);
-        }
-    }
-    for (path, bytes) in &export.scaffold {
-        let old = read_if_exists(root, path, MAX_INPUT)?;
-        let action = if old.is_some() {
-            Action::KeepHandwritten
-        } else {
-            Action::Create
-        };
-        plan.change(path, action, old, Some(bytes.clone()), diff);
-    }
-    let mut json = serde_json::to_vec_pretty(&plan.manifest)?;
-    json.push(b'\n');
-    ensure!(
-        json.len() as u64 <= MANIFEST_LIMIT,
-        "export manifest exceeds size limit"
-    );
-    let before = read_if_exists(root, MANIFEST, MANIFEST_LIMIT)?;
-    if before.as_ref() != Some(&json) {
-        let action = if before.is_none() {
-            Action::Create
-        } else {
-            Action::Update
-        };
-        plan.change(MANIFEST, action, before, Some(json), diff);
-    }
-    Ok(plan)
+    planner.generated(export)?;
+    planner.stale(export)?;
+    planner.scaffold(export)?;
+    planner.manifest()?;
+    Ok(planner.plan)
 }
 
-impl Plan {
-    fn change(
-        &mut self,
-        path: &str,
-        action: Action,
-        before: Option<Vec<u8>>,
-        after: Option<Vec<u8>>,
-        diff: bool,
-    ) {
-        let mutate = matches!(action, Action::Create | Action::Update | Action::Remove);
-        let show = diff && (mutate || matches!(action, Action::Conflict));
-        let diff = show.then(|| unified(path, before.as_deref(), after.as_deref()));
-        self.changes.push(Change {
+fn next_manifest(previous: &Manifest, export: &Export, prune: bool) -> Manifest {
+    let mut symbols = previous.symbols.clone();
+    symbols.extend(export.symbols.clone());
+    let replaces_screens = prune || export.files.contains_key("ui/app.slint");
+    Manifest {
+        format: FORMAT,
+        symbols,
+        files: if prune {
+            BTreeMap::new()
+        } else {
+            previous.files.clone()
+        },
+        screens: if replaces_screens {
+            export.screens.clone()
+        } else {
+            previous.screens.clone()
+        },
+    }
+}
+
+struct Planner<'a> {
+    root: &'a Path,
+    previous: &'a Manifest,
+    options: SyncOptions,
+    plan: Plan,
+}
+
+impl Planner<'_> {
+    fn generated(&mut self, export: &Export) -> Result<()> {
+        for (path, bytes) in &export.files {
+            ensure!(managed(path), "refusing to manage {path}");
+            let before = read_if_exists(self.root, path, MAX_INPUT)?;
+            let node = export
+                .owners
+                .get(path)
+                .cloned()
+                .unwrap_or_else(|| "asset".into());
+            let record = Record {
+                node,
+                sha256: digest(bytes),
+            };
+            let action = generated_action(before.as_deref(), bytes, self.previous.files.get(path));
+            self.plan.manifest.files.insert(path.clone(), record);
+            self.change(
+                action,
+                Step {
+                    path: path.clone(),
+                    before,
+                    after: Some(bytes.clone()),
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn stale(&mut self, export: &Export) -> Result<()> {
+        for (path, record) in self
+            .previous
+            .files
+            .iter()
+            .filter(|(path, _)| !export.files.contains_key(*path))
+        {
+            self.stale_file(path, record)?;
+        }
+        Ok(())
+    }
+
+    fn stale_file(&mut self, path: &str, record: &Record) -> Result<()> {
+        let mut step = Step {
             path: path.into(),
+            before: None,
+            after: None,
+        };
+        if !self.options.prune {
+            self.change(Action::KeepStale, step);
+            return Ok(());
+        }
+        let Some(bytes) = read_if_exists(self.root, path, MAX_INPUT)? else {
+            return Ok(());
+        };
+        let action = if digest(&bytes) == record.sha256 {
+            Action::Remove
+        } else {
+            Action::Conflict
+        };
+        step.before = Some(bytes);
+        self.change(action, step);
+        Ok(())
+    }
+
+    fn scaffold(&mut self, export: &Export) -> Result<()> {
+        for (path, bytes) in &export.scaffold {
+            let before = read_if_exists(self.root, path, MAX_INPUT)?;
+            let action = if before.is_some() {
+                Action::KeepHandwritten
+            } else {
+                Action::Create
+            };
+            self.change(
+                action,
+                Step {
+                    path: path.clone(),
+                    before,
+                    after: Some(bytes.clone()),
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn manifest(&mut self) -> Result<()> {
+        let mut json = serde_json::to_vec_pretty(&self.plan.manifest)?;
+        json.push(b'\n');
+        ensure!(
+            json.len() as u64 <= MANIFEST_LIMIT,
+            "export manifest exceeds size limit"
+        );
+        let before = read_if_exists(self.root, MANIFEST, MANIFEST_LIMIT)?;
+        if before.as_ref() != Some(&json) {
+            let action = if before.is_none() {
+                Action::Create
+            } else {
+                Action::Update
+            };
+            self.change(
+                action,
+                Step {
+                    path: MANIFEST.into(),
+                    before,
+                    after: Some(json),
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn change(&mut self, action: Action, step: Step) {
+        let mutate = matches!(action, Action::Create | Action::Update | Action::Remove);
+        let show = self.options.diff && (mutate || matches!(action, Action::Conflict));
+        let diff = show.then(|| unified(&step.path, step.before.as_deref(), step.after.as_deref()));
+        self.plan.changes.push(Change {
+            path: step.path.clone(),
             action,
             diff,
         });
         if mutate {
-            self.steps.push(Step {
-                path: path.into(),
-                before,
-                after,
-            });
+            self.plan.steps.push(step);
         }
-    }
-
-    pub fn apply(&self, root: &Path) -> Result<()> {
-        ensure!(
-            !self.conflicts(),
-            "resolve generated-file conflicts before applying changes"
-        );
-        let staging = tempfile::Builder::new()
-            .prefix(".fig2slint-stage-")
-            .tempdir_in(root)?;
-        let staged: Vec<_> = self
-            .steps
-            .iter()
-            .map(|step| {
-                let target = safe_target(root, &step.path)?;
-                ensure!(
-                    read_if_exists(root, &step.path, MAX_INPUT)? == step.before,
-                    "{} changed while the export was being prepared",
-                    step.path
-                );
-                let after = step
-                    .after
-                    .as_ref()
-                    .map(|bytes| prepare(staging.path(), bytes))
-                    .transpose()?;
-                let before = step
-                    .before
-                    .as_ref()
-                    .map(|bytes| prepare(staging.path(), bytes))
-                    .transpose()?;
-                Ok((step, target, after, before))
-            })
-            .collect::<Result<_>>()?;
-        let mut completed = vec![];
-        for (step, target, after, before) in staged {
-            let result = (|| {
-                ensure!(
-                    read_if_exists(root, &step.path, MAX_INPUT)? == step.before,
-                    "{} changed before it could be applied",
-                    step.path
-                );
-                if let Some(file) = after {
-                    fs::create_dir_all(target.parent().unwrap())?;
-                    check_dir_tree(target.parent().unwrap())?;
-                    if before.is_none() {
-                        file.persist_noclobber(&target)?;
-                    } else {
-                        file.persist(&target)?;
-                    }
-                } else {
-                    fs::remove_file(&target)?;
-                }
-                Ok(())
-            })();
-            if let Err(error) = result {
-                let mut restore_errors = vec![];
-                for (step, path, backup) in completed.into_iter().rev() {
-                    let step: &Step = step;
-                    let restore = (|| -> Result<()> {
-                        ensure!(
-                            read_if_exists(root, &step.path, MAX_INPUT)? == step.after,
-                            "file changed after export; retained those edits"
-                        );
-                        match backup {
-                            Some(backup) => fs::rename(backup, &path)?,
-                            None => fs::remove_file(&path)?,
-                        }
-                        Ok(())
-                    })();
-                    if let Err(error) = restore {
-                        restore_errors.push(format!("{path:?}: {error}"));
-                    }
-                }
-                ensure!(
-                    restore_errors.is_empty(),
-                    "export failed at {target:?}: {error}; rollback errors: {restore_errors:?}"
-                );
-                return Err(error);
-            }
-            completed.push((
-                step,
-                target,
-                before.map(tempfile::NamedTempFile::into_temp_path),
-            ));
-        }
-        Ok(())
     }
 }
 
-fn prepare(root: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
-    let mut file = tempfile::NamedTempFile::new_in(root)?;
-    file.write_all(bytes)?;
-    file.as_file().sync_all()?;
-    Ok(file)
+fn generated_action(before: Option<&[u8]>, desired: &[u8], previous: Option<&Record>) -> Action {
+    match (before, previous) {
+        (None, _) => Action::Create,
+        (Some(current), _) if current == desired => Action::Unchanged,
+        (Some(current), Some(record)) if digest(current) == record.sha256 => Action::Update,
+        _ => Action::Conflict,
+    }
 }
 
 fn unified(path: &str, before: Option<&[u8]>, after: Option<&[u8]>) -> String {

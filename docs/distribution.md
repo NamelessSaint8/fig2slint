@@ -8,7 +8,7 @@ Choose the portable archive for your OS and CPU. The release workflow builds mac
 2. Extract the CLI executable. On macOS or Linux, move it to a user-owned directory on your PATH and set the executable bit if the ZIP extractor removed it. On Windows, place `fig2slint.exe` in a directory included in your user PATH.
 3. Run `fig2slint --version`. Direct `.figcraft` export also needs the FigCraft CLI. Put `figcraft-cli` on PATH or set `FIGCRAFT_CLI` to the executable's path. Fig2Slint finds the macOS bundled executable automatically.
 
-For the plugin, extract its entire ZIP into a persistent directory. In FigCraft use **Plugins → Development → Import plugin from manifest…** and select `figcraft-plugin.json`. Keep the compiled WASM and any resources beside the manifest. The native panel uses FigCraft's save dialog for the snapshot destination. It hands the snapshot to the local CLI for compiler validation, directory writes, vector extraction, and sync.
+For the plugin, extract its entire ZIP into a persistent directory. In FigCraft use **Plugins → Development → Import plugin from manifest…** and select `figcraft-plugin.json`. Keep the compiled WASM and any resources beside the manifest. The native panel uses FigCraft's save dialog for the snapshot destination. Use **Validate** to save a compiler-check snapshot, then run `fig2slint export fig2slint-snapshot.json --validate-only`. The local CLI invokes Slint in temporary storage. It also handles project directory writes, vector extraction, and sync.
 
 ## Upgrade and uninstall
 

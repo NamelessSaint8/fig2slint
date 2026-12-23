@@ -276,7 +276,9 @@ mod guest {
                     .take(12)
                     .map(|d| format!("{}: {}", d.code, d.message)),
             );
-            if matches!(control, "save" | "validation") {
+            if control == "validation" {
+                notes.push("After saving, run fig2slint export fig2slint-snapshot.json --validate-only. The local Slint compiler checks the generated source in temporary storage.".into());
+            } else if control == "save" {
                 notes.push("After saving, run fig2slint export fig2slint-snapshot.json --output PROJECT. Use the saved .figcraft file as input when you need vector assets.".into());
             }
         }

@@ -10,14 +10,17 @@ from codescene_common import MINIMUM, TARGET, git_names, is_source, review, scor
 PROJECT_URL = "https://api.codescene.io/v2/projects/89645/analyses/latest"
 
 
-def verify_files(rows):
+def threshold_failures(rows):
     failures = []
     for path, row in rows.items():
-        value = score(row["score"], path)
-        if value > MINIMUM:
+        try:
+            value = score(row["score"], path)
+        except (KeyError, ValueError, TypeError) as error:
+            failures.append(f"{path}: score unavailable ({error})")
             continue
-        findings = ", ".join(sorted({finding["category"] for finding in row["review"]}))
-        failures.append(f"{path}: {value} ({findings})")
+        if value <= MINIMUM:
+            findings = ", ".join(sorted({finding["category"] for finding in row["review"]}))
+            failures.append(f"{path}: {value} ({findings})")
     return failures
 
 
@@ -44,15 +47,15 @@ def repository_minimum(rows):
 def absolute(revision):
     names = [path for path in git_names("ls-files", "-z") if is_source(path)]
     rows = review(names)
-    failures = verify_files(rows)
+    failures = threshold_failures(rows)
+    for reason in failures:
+        print(reason, flush=True)
     floor = repository_minimum(rows)
-    print(f"Repository CodeScene score floor: {floor}; target {TARGET}; {len(rows)} scoreable files")
+    print(f"Repository CodeScene score floor: {floor}; target {TARGET}; {len(rows)} scoreable files", flush=True)
     if revision:
         current = score(cloud_report(revision), "repository CodeScene Cloud metric")
         print(f"CodeScene Cloud project average at {revision}: {current}")
         if current <= MINIMUM:
             failures.append(f"Repository CodeScene Cloud average {current} must exceed {MINIMUM}")
     if failures:
-        raise ValueError("\n".join(failures))
-
-
+        raise ValueError(f"{len(failures)} Code Health thresholds failed")

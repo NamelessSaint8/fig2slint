@@ -9,7 +9,7 @@ curl --fail --silent --show-error --location --retry 3 --output "$archive" "$url
 printf '%s  %s\n' 89efe1ee3cfdd1db99afe319428045041509a1dec1e64addcdd3e06662e567b7 "$archive" | sha256sum -c -
 mkdir -p "$destination"
 tar -xzf "$archive" -C "$destination"
-cli=$(find "$destination" -type f -name figcraft-cli)
+cli="$destination/figcraft-0.21.0-linux-x86_64/bin/figcraft-cli"
 test -x "$cli"
 "$cli" --version
 printf 'FIGCRAFT_CLI=%s\n' "$cli" >> "${GITHUB_ENV:?Requires a GitHub Actions runner}"

@@ -59,5 +59,3 @@ def score(raw, name):
     if not (Decimal(1) <= raw <= TARGET):
         raise ValueError(f"CodeScene returned an invalid score for {name}: {raw}")
     return raw
-
-
