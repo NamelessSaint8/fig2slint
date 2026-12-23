@@ -16,7 +16,7 @@ The macOS bundle reported version 0.21.0 and build commit `8484515ecdaaeb1da86e4
 
 [FigCraft MCP API](https://github.com/storytold/figcraft/blob/8484515ecdaaeb1da86e4a452cad52b4d9bd5857/docs/mcp.md) · [Desktop control protocol](https://github.com/storytold/figcraft/blob/8484515ecdaaeb1da86e4a452cad52b4d9bd5857/docs/control-protocol.md)
 
-The plugin save dialog provides the supported handoff. Output directory creation, compiler validation, project inspection and sync run in the CLI. When a snapshot is paired with a saved design, the CLI matches the inspected vector GUIDs and records before attaching SVG data. Path geometry comes from the saved design. Save open edits before pairing.
+The plugin save dialog provides the handoff for output directories, compiler validation, project inspection and sync. Slint 1.19.1 built for the guest, but compiling the sample project exceeded FigCraft 0.21.0's WASM instruction budget. The **Validate** action saves a snapshot for the local Slint compiler. When a snapshot is paired with a saved design, the CLI matches the inspected vector GUIDs and records before attaching SVG data. Path geometry comes from the saved design. Save open edits before pairing.
 
 ## Slint
 

@@ -4,6 +4,8 @@ Fig2Slint converts FigCraft designs into Slint presentation code, reusable compo
 
 The [example project](examples/workspace) contains a dashboard, settings screen, login screen, and shared component library generated from [workspace.figcraft](fixtures/workspace.figcraft). See the [compatibility matrix](docs/compatibility.md) for verified features and limitations.
 
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/v1.19.1/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev/)
+
 ## Install and build
 
 Use Rust 1.95 or newer and FigCraft 0.21.0. The CLI locates the macOS app's bundled `figcraft-cli` automatically. On other installations, add `figcraft-cli` to your path or set `FIGCRAFT_CLI` to its executable.
@@ -14,7 +16,7 @@ rustup target add wasm32-unknown-unknown
 ./scripts/build-plugin.sh
 ```
 
-In FigCraft, choose **Plugins → Development → Import plugin from manifest…** and select `dist/fig2slint-plugin/figcraft-plugin.json`. Keep the WASM file beside the manifest. Open **Export to Slint…** in the **Plugins** menu. The Fig2Slint panel offers selection, screen, page, project, component, and token scopes. Use **Preview code** and **Warnings** before saving. **Save snapshot…** opens FigCraft's file picker for a single JSON file.
+In FigCraft, choose **Plugins → Development → Import plugin from manifest…** and select `dist/fig2slint-plugin/figcraft-plugin.json`. Keep the WASM file beside the manifest. Open **Export to Slint…** in the **Plugins** menu. The Fig2Slint panel offers selection, screen, page, project, component, and token scopes. Use **Preview code** and **Warnings** before saving. **Choose snapshot destination…** opens FigCraft's file picker for a single JSON file.
 
 The panel provides CLI handoff commands for validation and sync preview. The desktop bridge uses the output directory you pass with `--output`. Use `--source-design` with a matching saved FigCraft document to recover vector exports for a plugin snapshot. Save the design first so FigCraft's stored vector geometry matches the open document.
 
@@ -79,4 +81,4 @@ python3 scripts/visual-check.py /tmp/fig2slint-visual --max-mean-error 0.03
 
 Use `scripts/make-fixture.py new.figcraft` to build the example design through the FigCraft command API. Newly created designs receive fresh layer GUIDs. The checked-in fixture keeps its original IDs so regeneration and sync tests can compare outputs.
 
-See [architecture and discovery](docs/architecture.md) and [visual verification](docs/verification.md).
+See [architecture and discovery](docs/architecture.md), [quality gates](docs/quality.md), [installation and distribution](docs/distribution.md), and [visual verification](docs/verification.md).

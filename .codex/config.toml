@@ -1,0 +1,4 @@
+[mcp_servers.codescene]
+command = "npx"
+args = ["--yes", "@codescene/codehealth-mcp@1.5.28"]
+env_vars = ["CS_ACCESS_TOKEN", "CS_ONPREM_URL"]

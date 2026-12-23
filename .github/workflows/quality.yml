@@ -1,0 +1,129 @@
+name: Quality
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+    secrets:
+      CS_ACCESS_TOKEN:
+        required: true
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CS_DISABLE_VERSION_CHECK: '1'
+
+jobs:
+  codescene-delta:
+    name: CodeScene delta
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/ci/install-codescene.sh "$RUNNER_TEMP/codescene"
+      - name: Check CodeScene regressions
+        env:
+          CS_ACCESS_TOKEN: ${{ secrets.CS_ACCESS_TOKEN }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE: ${{ github.event.before }}
+        run: |
+          test -n "$CS_ACCESS_TOKEN" || { echo "CodeScene credential unavailable"; exit 1; }
+          export PATH="$RUNNER_TEMP/codescene:$PATH"
+          base=${PR_BASE:-${PUSH_BASE:-}}
+          if [[ "$base" =~ ^0+$ || -z "$base" ]]; then
+            base=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^ 2>/dev/null || git rev-parse HEAD^)
+          fi
+          python3 scripts/ci/codescene.py delta --base "$base" --head "$(git rev-parse HEAD)"
+
+  codescene-absolute:
+    name: CodeScene absolute
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/ci/install-codescene.sh "$RUNNER_TEMP/codescene"
+      - name: Check every source and repository Code Health
+        env:
+          CS_ACCESS_TOKEN: ${{ secrets.CS_ACCESS_TOKEN }}
+        run: |
+          test -n "$CS_ACCESS_TOKEN" || { echo "CodeScene credential unavailable"; exit 1; }
+          export PATH="$RUNNER_TEMP/codescene:$PATH"
+          case "$GITHUB_REF" in
+            refs/heads/main|refs/tags/*)
+              python3 scripts/ci/codescene.py absolute --cloud-revision "$(git rev-parse HEAD)"
+              ;;
+            *)
+              python3 scripts/ci/codescene.py absolute
+              ;;
+          esac
+
+  build-and-test:
+    name: Rust, Slint and FigCraft tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt,clippy,llvm-tools-preview --target wasm32-unknown-unknown
+      - run: rustup override set 1.95.0
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-llvm-cov@0.9.4,shellcheck@0.12.0
+      - name: Install actionlint
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Install Linux font development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev
+      - name: Validate Rust and automation syntax
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo clippy --locked -p fig2slint-plugin --target wasm32-unknown-unknown -- -D warnings
+          actionlint
+          shellcheck scripts/build-plugin.sh scripts/ci/*.sh
+          python3 -m compileall -q scripts
+      - run: scripts/ci/install-figcraft.sh "$RUNNER_TEMP/figcraft"
+      - name: Test compiler, deterministic exports and conversion coverage
+        run: |
+          cargo llvm-cov --locked --workspace --json --output-path "$RUNNER_TEMP/coverage.json"
+          cargo build --locked
+          ./scripts/build-plugin.sh
+          python3 scripts/test-plugin.py
+          target/debug/fig2slint validate examples/workspace
+          python3 scripts/visual-check.py "$RUNNER_TEMP/visual" --max-mean-error 0.06
+          python3 scripts/ci/coverage.py "$RUNNER_TEMP/coverage.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: coverage-and-visual-results
+          path: |
+            ${{ runner.temp }}/coverage.json
+            ${{ runner.temp }}/visual/report.json
+
+  dependencies:
+    name: Dependency audit and license review
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.95.0 --profile minimal
+      - run: rustup override set 1.95.0
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-audit@0.23.0,cargo-deny@0.22.3
+      - name: Audit both dependency graphs
+        run: |
+          cargo audit --file Cargo.lock
+          cargo audit --file examples/workspace/Cargo.lock
+          cargo deny --locked check licenses
+          cargo deny --locked --config deny.toml --manifest-path examples/workspace/Cargo.toml check licenses

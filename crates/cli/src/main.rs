@@ -3,7 +3,7 @@ mod sync;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
-use fig2slint_core::{Id, Mapping, Request, Scope};
+use fig2slint_core::{Id, Mapping, Request, Scope, VectorOutput};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -87,15 +87,53 @@ struct ExportArgs {
     /// Embed a local font file that you have permission to redistribute.
     #[arg(long = "font", value_name = "LICENSED_FONT")]
     fonts: Vec<PathBuf>,
+    /// Preserve vectors as SVG assets even when a native path is available.
+    #[arg(long)]
+    svg_vectors: bool,
+    /// Omit embedded raster images from the generated presentation.
+    #[arg(long)]
+    omit_raster: bool,
     /// Plan changes without writing to the project.
     #[arg(long)]
     dry_run: bool,
+    /// Compile the design in temporary storage without opening the output directory.
+    #[arg(long, conflicts_with_all = ["dry_run", "diff", "prune"])]
+    validate_only: bool,
     /// Include unified diffs in the results.
     #[arg(long)]
     diff: bool,
     /// Explicitly remove stale generated files that still match the lock manifest.
     #[arg(long)]
     prune: bool,
+}
+
+impl ExportArgs {
+    fn apply_options(&self, request: &mut Request) {
+        if let Some(scope) = self.scope() {
+            request.scope = scope;
+        }
+        request.generate_project |= self.generate_project;
+        request.assets.raster &= !self.omit_raster;
+        if self.svg_vectors {
+            request.assets.vector = VectorOutput::Svg;
+        }
+    }
+
+    fn scope(&self) -> Option<Scope> {
+        if let Some(frame) = &self.frame {
+            Some(Scope::Frame(frame.clone()))
+        } else if let Some(page) = &self.page {
+            Some(Scope::Page(page.clone()))
+        } else if !self.selection.is_empty() {
+            Some(Scope::Selection(self.selection.clone()))
+        } else if self.components {
+            Some(Scope::Components)
+        } else if self.tokens {
+            Some(Scope::Tokens)
+        } else {
+            None
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -152,7 +190,7 @@ fn run(cli: &Cli) -> Result<u8> {
             height,
             output,
         } => {
-            fig2slint_validation::render(path, component, *width, *height, output)?;
+            fig2slint_validation::render(path, component, (*width, *height), output)?;
             print_value(&json!({"render":output,"width":width,"height":height}));
         }
         Command::Compare {
@@ -169,24 +207,22 @@ fn run(cli: &Cli) -> Result<u8> {
 }
 
 fn export(args: &ExportArgs, cli: &Cli) -> Result<u8> {
-    let scope = if let Some(frame) = &args.frame {
-        Some(Scope::Frame(frame.clone()))
-    } else if let Some(page) = &args.page {
-        Some(Scope::Page(page.clone()))
-    } else if !args.selection.is_empty() {
-        Some(Scope::Selection(args.selection.clone()))
-    } else if args.components {
-        Some(Scope::Components)
-    } else if args.tokens {
-        Some(Scope::Tokens)
-    } else {
-        None
-    };
-    let mut bundle = bridge::load(&args.input, cli.figcraft_cli.as_deref(), None)?;
-    if let Some(scope) = scope {
-        bundle.request.scope = scope;
+    let (design, request) = prepare_export(args, cli.figcraft_cli.as_deref())?;
+    if args.validate_only {
+        let export = generate_export(&design, &request, &BTreeMap::new(), &args.fonts)?;
+        let report = validate_export(&export)?;
+        print_value(&json!({"validation":report,"diagnostics":export.diagnostics}));
+        return Ok(if report.valid { 0 } else { 3 });
     }
-    bundle.request.generate_project |= args.generate_project;
+    sync_export(args, &design, &request, cli.json)
+}
+
+fn prepare_export(
+    args: &ExportArgs,
+    figcraft_cli: Option<&Path>,
+) -> Result<(fig2slint_core::Design, Request)> {
+    let mut bundle = bridge::load(&args.input, figcraft_cli, None)?;
+    args.apply_options(&mut bundle.request);
     let mappings: BTreeMap<Id, Mapping> = args
         .mappings
         .as_ref()
@@ -197,15 +233,31 @@ fn export(args: &ExportArgs, cli: &Cli) -> Result<u8> {
         .transpose()?
         .unwrap_or_default();
     if let Some(path) = &args.source_design {
+        let extensions = (
+            args.input.extension().and_then(|s| s.to_str()),
+            path.extension().and_then(|s| s.to_str()),
+        );
         ensure!(
-            args.input.extension().is_some_and(|s| s == "json")
-                && path.extension().is_some_and(|s| s == "figcraft"),
+            extensions == (Some("json"), Some("figcraft")),
             "--source-design pairs a JSON snapshot with a saved .figcraft document"
         );
-        let saved = bridge::load(path, cli.figcraft_cli.as_deref(), None)?;
+        let saved = bridge::load(path, figcraft_cli, None)?;
         bundle.supplement_vectors(&saved)?;
     }
     let design = bundle.adapt(&mappings)?;
+    let request = Request {
+        mappings,
+        ..bundle.request
+    };
+    Ok((design, request))
+}
+
+fn sync_export(
+    args: &ExportArgs,
+    design: &fig2slint_core::Design,
+    request: &Request,
+    json: bool,
+) -> Result<u8> {
     let root = absolute(&args.output)?;
     let _lock = if args.dry_run {
         None
@@ -213,25 +265,45 @@ fn export(args: &ExportArgs, cli: &Cli) -> Result<u8> {
         Some(sync::lock(&root)?)
     };
     let previous = sync::read_manifest(&root)?;
-    let mut export = fig2slint_codegen::generate(
-        &design,
-        &Request {
-            mappings,
-            ..bundle.request
+    let export = generate_export(design, request, &previous.symbols, &args.fonts)?;
+    let plan = sync::plan(
+        &root,
+        &previous,
+        &export,
+        sync::SyncOptions {
+            prune: args.prune,
+            diff: args.diff,
         },
-        &previous.symbols,
     )?;
-    for font in &args.fonts {
+    let conflict = plan.conflicts();
+    if conflict || args.dry_run {
+        output(&plan, &export, json, None);
+        return Ok(if conflict { 4 } else { 0 });
+    }
+    let report = validate_export(&export)?;
+    if report.valid {
+        plan.apply(&root)?;
+    }
+    output(&plan, &export, json, Some(&report));
+    Ok(if report.valid { 0 } else { 3 })
+}
+
+fn generate_export(
+    design: &fig2slint_core::Design,
+    request: &Request,
+    symbols: &BTreeMap<Id, fig2slint_codegen::Symbol>,
+    fonts: &[PathBuf],
+) -> Result<fig2slint_codegen::Export> {
+    let mut export = fig2slint_codegen::generate(design, request, symbols)?;
+    for font in fonts {
         let bytes = bridge::read_bounded(font, fig2slint_core::MAX_ASSET as u64)?;
         let (path, bytes) = fig2slint_assets::font(bytes)?;
         fig2slint_codegen::embed_font(&mut export, path, bytes);
     }
-    let plan = sync::plan(&root, &previous, &export, args.prune, args.diff)?;
-    let conflict = plan.conflicts();
-    if conflict || args.dry_run {
-        output(&plan, &export, cli.json, false, None)?;
-        return Ok(if conflict { 4 } else { 0 });
-    }
+    Ok(export)
+}
+
+fn validate_export(export: &fig2slint_codegen::Export) -> Result<fig2slint_validation::Report> {
     let temp = tempfile::tempdir()?;
     for (file, bytes) in &export.files {
         let path = temp.path().join(file);
@@ -249,63 +321,59 @@ fn export(args: &ExportArgs, cli: &Cli) -> Result<u8> {
             file.path = relative.display().to_string();
         }
     }
-    if report.valid {
-        plan.apply(&root)?;
-    }
-    output(&plan, &export, cli.json, report.valid, Some(&report))?;
-    Ok(if report.valid { 0 } else { 3 })
+    Ok(report)
 }
 
 fn output(
     plan: &sync::Plan,
     export: &fig2slint_codegen::Export,
     json: bool,
-    applied: bool,
     validation: Option<&fig2slint_validation::Report>,
-) -> Result<()> {
+) {
+    let applied = validation.is_some_and(|report| report.valid);
     if json {
         print_value(
             &json!({"applied":applied,"changes":plan.changes,"screens":export.screens,
             "diagnostics":export.diagnostics,"validation":validation}),
         );
-    } else {
-        for change in &plan.changes {
-            if !matches!(
-                change.action,
-                sync::Action::Unchanged | sync::Action::KeepHandwritten
-            ) {
-                println!("{:?} {}", change.action, change.path);
-            }
-            if let Some(diff) = &change.diff {
-                println!("{diff}");
-            }
+        return;
+    }
+    for change in &plan.changes {
+        if !matches!(
+            change.action,
+            sync::Action::Unchanged | sync::Action::KeepHandwritten
+        ) {
+            println!("{:?} {}", change.action, change.path);
         }
-        for d in &export.diagnostics {
-            eprintln!(
-                "warning [{}] {} {}",
-                d.code,
-                d.node.as_deref().unwrap_or(""),
-                d.message
-            );
-        }
-        if let Some(report) = validation {
-            for f in &report.files {
-                for w in &f.warnings {
-                    eprintln!("{}: {w}", f.path);
-                }
-                for e in &f.errors {
-                    eprintln!("{}: {e}", f.path);
-                }
-            }
-            if applied {
-                println!(
-                    "Validated {} Slint files and applied export",
-                    report.files.len()
-                );
-            }
+        if let Some(diff) = &change.diff {
+            println!("{diff}");
         }
     }
-    Ok(())
+    for d in &export.diagnostics {
+        eprintln!(
+            "warning [{}] {} {}",
+            d.code,
+            d.node.as_deref().unwrap_or(""),
+            d.message
+        );
+    }
+    if let Some(report) = validation {
+        print_validation(report);
+    }
+}
+
+fn print_validation(report: &fig2slint_validation::Report) {
+    for file in &report.files {
+        for diagnostic in file.warnings.iter().chain(&file.errors) {
+            eprintln!("{}: {diagnostic}", file.path);
+        }
+    }
+    if report.valid {
+        println!(
+            "Validated {} Slint files and applied export",
+            report.files.len()
+        );
+    }
 }
 
 fn source_files(path: &Path) -> Result<Vec<PathBuf>> {

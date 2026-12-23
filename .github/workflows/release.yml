@@ -1,0 +1,163 @@
+name: Release build
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    uses: ./.github/workflows/quality.yml
+    secrets:
+      CS_ACCESS_TOKEN: ${{ secrets.CS_ACCESS_TOKEN }}
+
+  portable-cli:
+    name: Portable CLI (${{ matrix.target }})
+    needs: quality
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release source
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          rustup toolchain install 1.95.0 --profile minimal --target "$TARGET"
+          rustup override set 1.95.0
+      - name: Install Linux font development libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev
+      - name: Build and test native CLI
+        run: |
+          cargo build --release --locked --target "$TARGET" -p fig2slint-cli
+          bin="target/$TARGET/release/fig2slint"
+          if [[ "$RUNNER_OS" == Windows ]]; then bin="$bin.exe"; fi
+          "$bin" --version
+          "$bin" validate examples/workspace
+          echo "CLI_BINARY=$bin" >> "$GITHUB_ENV"
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-cyclonedx@0.5.10
+      - name: Produce target-specific SBOM
+        run: cargo cyclonedx --manifest-path crates/cli/Cargo.toml --target "$TARGET" --format json --override-filename fig2slint.cdx
+      - name: Sign and notarize macOS release
+        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/')
+        id: sign
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: scripts/ci/sign-macos.sh "$CLI_BINARY"
+      - name: Authenticode sign Windows release
+        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/')
+        id: sign_windows
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_PFX: ${{ secrets.WINDOWS_CERTIFICATE_PFX }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: ./scripts/ci/sign-windows.ps1 -Binary $env:CLI_BINARY
+      - name: Package and smoke-test portable ZIP
+        env:
+          SIGNING: ${{ steps.sign.outputs.signing || steps.sign_windows.outputs.signing || 'unsigned' }}
+        run: |
+          test -s crates/cli/fig2slint.cdx.json
+          archive="dist/fig2slint-$TARGET-$SIGNING.zip"
+          python3 scripts/ci/package.py "$archive" --binary "$CLI_BINARY" --sbom crates/cli/fig2slint.cdx.json
+          unzip -q "$archive" -d "$RUNNER_TEMP/fig2slint-package"
+          unpacked="$RUNNER_TEMP/fig2slint-package/${archive##*/}"
+          unpacked="${unpacked%.zip}/${CLI_BINARY##*/}"
+          chmod +x "$unpacked"
+          "$unpacked" --version
+          "$unpacked" validate examples/workspace
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-${{ matrix.target }}
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+          if-no-files-found: error
+
+  plugin:
+    name: FigCraft plugin package
+    needs: quality
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          git merge-base --is-ancestor HEAD origin/main
+          rustup toolchain install 1.95.0 --profile minimal --target wasm32-unknown-unknown
+          rustup override set 1.95.0
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-cyclonedx@0.5.10
+      - name: Compile WASM, generate SBOM and test module import
+        run: |
+          scripts/ci/install-figcraft.sh "$RUNNER_TEMP/figcraft"
+          ./scripts/build-plugin.sh
+          cargo cyclonedx --manifest-path crates/plugin/Cargo.toml --target wasm32-unknown-unknown --format json --override-filename fig2slint.cdx
+      - name: Verify packaged FigCraft plugin
+        run: |
+          python3 scripts/ci/package.py dist/fig2slint-plugin.zip --plugin dist/fig2slint-plugin --sbom crates/plugin/fig2slint.cdx.json
+          unzip -q dist/fig2slint-plugin.zip -d "$RUNNER_TEMP/plugin"
+          python3 scripts/test-plugin.py --manifest "$RUNNER_TEMP/plugin/fig2slint-plugin/figcraft-plugin.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: figcraft-plugin
+          path: |
+            dist/fig2slint-plugin.zip
+            dist/fig2slint-plugin.zip.sha256
+          if-no-files-found: error
+
+  provenance:
+    name: Verify artifacts and attest build provenance
+    needs: [portable-cli, plugin]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release
+          merge-multiple: true
+      - name: Verify all six archives and their SHA-256 sidecars
+        working-directory: release
+        run: |
+          test "$(find . -maxdepth 1 -name '*.zip' | wc -l)" -eq 6
+          test "$(find . -maxdepth 1 -name '*.zip.sha256' | wc -l)" -eq 6
+          sha256sum -c ./*.zip.sha256
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/*.zip

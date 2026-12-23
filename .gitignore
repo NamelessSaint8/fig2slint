@@ -4,3 +4,6 @@
 .fig2slint.sync
 .fig2slint-stage-*/
 **/target/
+__pycache__/
+*.pyc
+*.cdx.json

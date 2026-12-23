@@ -273,6 +273,32 @@ pub struct Request {
     pub generate_project: bool,
     #[serde(default)]
     pub mappings: BTreeMap<Id, Mapping>,
+    #[serde(default)]
+    pub assets: AssetOptions,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AssetOptions {
+    pub raster: bool,
+    pub vector: VectorOutput,
+}
+
+impl Default for AssetOptions {
+    fn default() -> Self {
+        Self {
+            raster: true,
+            vector: VectorOutput::Native,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VectorOutput {
+    #[default]
+    Native,
+    Svg,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -377,7 +403,7 @@ impl Design {
         let mut seen = BTreeSet::new();
         for page in &self.pages {
             for root in &page.roots {
-                self.visit(root, None, 0, &mut seen)?;
+                self.visit(root, None, &mut seen)?;
             }
         }
         ensure!(
@@ -387,18 +413,26 @@ impl Design {
         Ok(())
     }
 
-    fn visit(
-        &self,
-        id: &str,
-        parent: Option<&str>,
-        depth: usize,
-        seen: &mut BTreeSet<Id>,
-    ) -> Result<()> {
-        ensure!(
-            depth <= MAX_DEPTH,
-            "design exceeds {MAX_DEPTH} layers of nesting"
-        );
-        ensure!(seen.insert(id.into()), "duplicate or cyclic layer {id}");
+    fn visit(&self, root: &str, parent: Option<&str>, seen: &mut BTreeSet<Id>) -> Result<()> {
+        let mut pending = vec![(root, parent, 0)];
+        while let Some((id, parent, depth)) = pending.pop() {
+            ensure!(
+                depth <= MAX_DEPTH,
+                "design exceeds {MAX_DEPTH} layers of nesting"
+            );
+            ensure!(seen.insert(id.into()), "duplicate or cyclic layer {id}");
+            let node = self.validate_layer(id, parent)?;
+            pending.extend(
+                node.children
+                    .iter()
+                    .rev()
+                    .map(|child| (child.as_str(), Some(id), depth + 1)),
+            );
+        }
+        Ok(())
+    }
+
+    fn validate_layer(&self, id: &str, parent: Option<&str>) -> Result<&Node> {
         let Some(node) = self.nodes.get(id) else {
             bail!("missing layer {id}")
         };
@@ -406,23 +440,22 @@ impl Design {
             node.parent.as_deref() == parent,
             "inconsistent parent of layer {id}"
         );
-        let Bounds {
+        ensure!(node.bounds.is_valid(), "invalid bounds for layer {id}");
+        Ok(node)
+    }
+}
+
+impl Bounds {
+    fn is_valid(self) -> bool {
+        let Self {
             x,
             y,
             width,
             height,
-        } = node.bounds;
-        ensure!(
-            [x, y, width, height]
-                .iter()
-                .all(|v| v.is_finite() && v.abs() <= 1_000_000.0)
-                && width >= 0.0
-                && height >= 0.0,
-            "invalid bounds for layer {id}"
-        );
-        for child in &node.children {
-            self.visit(child, Some(id), depth + 1, seen)?;
-        }
-        Ok(())
+        } = self;
+        let bounded = [x, y, width, height]
+            .iter()
+            .all(|v| v.is_finite() && v.abs() <= 1_000_000.0);
+        bounded && width >= 0.0 && height >= 0.0
     }
 }
