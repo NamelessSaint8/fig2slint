@@ -7,7 +7,7 @@ from urllib.request import Request, urlopen
 
 from codescene_common import MINIMUM, TARGET, git_names, is_source, review, score
 
-PROJECT_URL = "https://api.codescene.io/v2/projects/89645/analyses/latest"
+PROJECT_URL = "https://api.codescene.io/v2/projects/89645"
 
 
 def threshold_failures(rows):
@@ -31,18 +31,38 @@ def findings_summary(findings):
     return "; ".join(groups)
 
 
-def cloud_report(revision):
+def cloud_request(path, method="GET"):
+    headers = {"Authorization": "Bearer " + os.environ["CS_ACCESS_TOKEN"]}
+    request = Request(PROJECT_URL + path, headers=headers, method=method)
+    with urlopen(request, timeout=25) as response:
+        return json.load(response, parse_float=Decimal)
+
+
+def project_revisions(report):
+    return {repository["revision"] for repository in report["analysis_repo_revisions"]}
+
+
+def wait_for_cloud_revision(revision):
+    trigger = cloud_request("/run-analysis", "POST")
+    if trigger["ok"] is not True:
+        raise ValueError("CodeScene Cloud rejected the project analysis request")
+    print("CodeScene Cloud queued a project analysis", flush=True)
     deadline = time.monotonic() + 240
-    request = Request(PROJECT_URL, headers={"Authorization": "Bearer " + os.environ["CS_ACCESS_TOKEN"]})
     while True:
-        with urlopen(request, timeout=25) as response:
-            report = json.load(response, parse_float=Decimal)
-        revisions = {repository["revision"] for repository in report["analysis_repo_revisions"]}
+        report = cloud_request("/analyses/latest")
+        revisions = project_revisions(report)
         if revisions == {revision}:
-            return report["high_level_metrics"]["code_health_weighted_average_current"]
+            return report
         if time.monotonic() >= deadline:
             raise ValueError(f"CodeScene project analysis did not reach {revision}: {sorted(revisions)}")
         time.sleep(10)
+
+
+def cloud_report(revision):
+    report = cloud_request("/analyses/latest")
+    if project_revisions(report) != {revision}:
+        report = wait_for_cloud_revision(revision)
+    return report["high_level_metrics"]["code_health_weighted_average_current"]
 
 
 def repository_minimum(rows):
