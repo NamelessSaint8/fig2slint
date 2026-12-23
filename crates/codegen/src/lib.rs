@@ -325,55 +325,6 @@ impl Generator<'_> {
         }
     }
 
-    fn binding(
-        &mut self,
-        node: &Node,
-        key: &str,
-        ty: ValueType,
-        destination: BoundSource<'_, '_>,
-    ) -> Option<String> {
-        let BoundSource { scope, out } = destination;
-        let id = node.bindings.get(key).or_else(|| match key {
-            "fill" => node.bindings.get("fills/0/color"),
-            "stroke" => node.bindings.get("strokes/0/color"),
-            _ => None,
-        })?;
-        let token = match self.design.tokens.get(id) {
-            Some(t) if t.kind == ty => t,
-            _ => {
-                self.warn(
-                    "binding",
-                    Some(&node.id),
-                    format!("Unavailable or incompatible token {id:?} for {key}"),
-                );
-                return None;
-            }
-        };
-        out.import("../themes/tokens.slint", "DesignTokens");
-        let mut name = theme::token_name(id, token);
-        if let Some(mode) = scope.modes.get(&token.collection)
-            && self
-                .design
-                .collections
-                .get(&token.collection)
-                .is_some_and(|c| c.modes.iter().any(|(id, _)| id == mode))
-        {
-            name = theme::mode_value(&name, mode);
-        }
-        Some(format!("DesignTokens.{name}"))
-    }
-
-    fn length(
-        &mut self,
-        node: &Node,
-        key: &str,
-        value: f64,
-        destination: BoundSource<'_, '_>,
-    ) -> String {
-        self.binding(node, key, ValueType::Number, destination)
-            .map_or_else(|| px(value), |v| format!("{v} * 1px"))
-    }
-
     fn expression(&mut self, value: &Value, node: &str) -> String {
         match value {
             Value::Image(id) => self.image(id, node),
@@ -486,9 +437,49 @@ impl RenderScope<'_> {
     }
 }
 
-struct BoundSource<'a, 'scope> {
+struct Bindings<'a, 'design, 'scope> {
+    generator: &'a mut Generator<'design>,
     scope: &'a RenderScope<'scope>,
     out: &'a mut Source,
+}
+
+impl Bindings<'_, '_, '_> {
+    fn token(&mut self, node: &Node, key: &str, ty: ValueType) -> Option<String> {
+        let id = node.bindings.get(key).or_else(|| match key {
+            "fill" => node.bindings.get("fills/0/color"),
+            "stroke" => node.bindings.get("strokes/0/color"),
+            _ => None,
+        })?;
+        let token = match self.generator.design.tokens.get(id) {
+            Some(t) if t.kind == ty => t,
+            _ => {
+                self.generator.warn(
+                    "binding",
+                    Some(&node.id),
+                    format!("Unavailable or incompatible token {id:?} for {key}"),
+                );
+                return None;
+            }
+        };
+        self.out.import("../themes/tokens.slint", "DesignTokens");
+        let mut name = theme::token_name(id, token);
+        if let Some(mode) = self.scope.modes.get(&token.collection)
+            && self
+                .generator
+                .design
+                .collections
+                .get(&token.collection)
+                .is_some_and(|c| c.modes.iter().any(|(id, _)| id == mode))
+        {
+            name = theme::mode_value(&name, mode);
+        }
+        Some(format!("DesignTokens.{name}"))
+    }
+
+    fn length(&mut self, node: &Node, key: &str, value: f64) -> String {
+        self.token(node, key, ValueType::Number)
+            .map_or_else(|| px(value), |v| format!("{v} * 1px"))
+    }
 }
 
 #[derive(Clone, Copy)]

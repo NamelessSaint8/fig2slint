@@ -31,12 +31,12 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
         let visible = scope
             .property_reference(&node.visible_property)
             .or_else(|| {
-                generator.binding(
-                    node,
-                    "visible",
-                    ValueType::Bool,
-                    BoundSource { scope: &scope, out },
-                )
+                Bindings {
+                    generator,
+                    scope: &scope,
+                    out,
+                }
+                .token(node, "visible", ValueType::Bool)
             });
         if (node.visible, visible.is_some()) == (false, false) {
             return;
@@ -110,7 +110,9 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
         }
         if let Some(stroke) = self.paint(node, "stroke", node.stroke.as_deref()) {
             self.line(format!("border-color: {stroke};"));
-            let width = self.length(node, "strokeWeight", node.stroke_width);
+            let width = self
+                .bindings()
+                .length(node, "strokeWeight", node.stroke_width);
             self.line(format!("border-width: {width};"));
         }
     }
@@ -121,7 +123,7 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
             return;
         }
         if node.radius.iter().all(|value| *value == node.radius[0]) {
-            let radius = self.length(node, "cornerRadius", node.radius[0]);
+            let radius = self.bindings().length(node, "cornerRadius", node.radius[0]);
             if node.radius[0] > 0.0 || node.bindings.contains_key("cornerRadius") {
                 self.line(format!("border-radius: {radius};"));
             }
@@ -134,7 +136,7 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
     }
 
     fn effects(&mut self, node: &Node, definition: bool) {
-        if let Some(opacity) = self.binding(node, "opacity", ValueType::Number) {
+        if let Some(opacity) = self.bindings().token(node, "opacity", ValueType::Number) {
             self.line(format!("opacity: clamp({opacity} / 100, 0, 1);"));
         } else if node.opacity != 1.0 {
             self.line(format!("opacity: {};", number(node.opacity)));
@@ -185,18 +187,22 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
         let value = self
             .scope
             .property_reference(&node.text_property)
-            .or_else(|| self.binding(node, "characters", ValueType::String))
+            .or_else(|| self.bindings().token(node, "characters", ValueType::String))
             .unwrap_or_else(|| string(&text.value));
         let color = self
             .paint(node, "fill", node.fill.as_deref())
             .unwrap_or_else(|| "#000000".into());
-        let size = self.length(node, "fontSize", text.size);
+        let size = self.bindings().length(node, "fontSize", text.size);
         let weight = self
-            .binding(node, "fontWeight", ValueType::Number)
+            .bindings()
+            .token(node, "fontWeight", ValueType::Number)
             .unwrap_or_else(|| text.weight.to_string());
-        let spacing = self.length(node, "letterSpacing", text.letter_spacing);
+        let spacing = self
+            .bindings()
+            .length(node, "letterSpacing", text.letter_spacing);
         let family = self
-            .binding(node, "fontFamily", ValueType::String)
+            .bindings()
+            .token(node, "fontFamily", ValueType::String)
             .unwrap_or_else(|| string(&text.family));
         self.line(format!("label-{} := Text {{", short_hash(&node.id)));
         self.out.line(depth + 1, "width: 100%; height: 100%;");
@@ -242,7 +248,7 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
     }
 
     fn vector(&mut self, node: &Node, key: &str) {
-        let token = self.binding(node, "fill", ValueType::Color);
+        let token = self.bindings().token(node, "fill", ValueType::Color);
         let out = &mut self.out;
         let depth = self.depth;
         match self.generator.resource(key, &node.id) {
@@ -269,32 +275,17 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
         }
     }
 
-    fn binding(&mut self, node: &Node, key: &str, ty: ValueType) -> Option<String> {
-        self.generator.binding(
-            node,
-            key,
-            ty,
-            BoundSource {
-                scope: self.scope,
-                out: self.out,
-            },
-        )
-    }
-
-    fn length(&mut self, node: &Node, key: &str, value: f64) -> String {
-        self.generator.length(
-            node,
-            key,
-            value,
-            BoundSource {
-                scope: self.scope,
-                out: self.out,
-            },
-        )
+    fn bindings(&mut self) -> Bindings<'_, 'design, 'scope> {
+        Bindings {
+            generator: self.generator,
+            scope: self.scope,
+            out: self.out,
+        }
     }
 
     fn paint(&mut self, node: &Node, key: &str, value: Option<&str>) -> Option<String> {
-        self.binding(node, key, ValueType::Color)
+        self.bindings()
+            .token(node, key, ValueType::Color)
             .or_else(|| value.and_then(color))
     }
 
