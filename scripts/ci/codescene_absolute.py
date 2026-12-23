@@ -44,7 +44,7 @@ def project_revisions(report):
 
 def wait_for_cloud_revision(revision):
     trigger = cloud_request("/run-analysis", "POST")
-    if trigger["ok"] is not True:
+    if trigger["ok"] != "analysis-scheduled":
         raise ValueError("CodeScene Cloud rejected the project analysis request")
     print("CodeScene Cloud queued a project analysis", flush=True)
     deadline = time.monotonic() + 240
