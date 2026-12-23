@@ -39,12 +39,13 @@ def delta_metadata(document, expected):
 
 
 def compare_scores(baseline, head, earlier):
-    prior = review(sorted({f"{baseline}:./{path}" for path in earlier.values()}))
+    prior_paths = {path: f"{baseline}:./{former}" for path, former in earlier.items()}
     current_paths = {path: f"{head}:./{path}" if head else path for path in earlier}
-    current = review(list(current_paths.values()))
+    paths = sorted(set(prior_paths.values()) | set(current_paths.values()))
+    rows = review(paths)
     for path, original in earlier.items():
-        previous = score(prior[f"{baseline}:./{original}"]["score"], original)
-        after = score(current[current_paths[path]]["score"], path)
+        previous = score(rows[prior_paths[path]]["score"], original)
+        after = score(rows[current_paths[path]]["score"], path)
         if after < previous:
             raise ValueError(f"{path} regressed from {previous} to {after}")
 

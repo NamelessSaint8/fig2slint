@@ -60,11 +60,19 @@ def review(paths):
     results = {}
     for index in range(0, len(paths), 32):
         batch = paths[index:index + 32]
-        report = run("cs", "review", "--output-format", "jsonl", *batch)
-        rows = [json.loads(line, parse_float=Decimal) for line in report.splitlines()]
+        rows = review_batch(batch)
         check_review(batch, rows)
         results.update((row["path"], row) for row in rows)
     return results
+
+
+def review_batch(batch):
+    # CLI 1.0.67's single-file reviewer supports JSON and errors in JSONL mode.
+    if len(batch) == 1:
+        report = run("cs", "review", "--output-format", "json", *batch)
+        return [json.loads(report, parse_float=Decimal)]
+    report = run("cs", "review", "--output-format", "jsonl", *batch)
+    return [json.loads(line, parse_float=Decimal) for line in report.splitlines()]
 
 
 def check_review(paths, rows):
