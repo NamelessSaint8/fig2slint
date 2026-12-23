@@ -207,7 +207,21 @@ fn run(cli: &Cli) -> Result<u8> {
 }
 
 fn export(args: &ExportArgs, cli: &Cli) -> Result<u8> {
-    let mut bundle = bridge::load(&args.input, cli.figcraft_cli.as_deref(), None)?;
+    let (design, request) = prepare_export(args, cli.figcraft_cli.as_deref())?;
+    if args.validate_only {
+        let export = generate_export(&design, &request, &BTreeMap::new(), &args.fonts)?;
+        let report = validate_export(&export)?;
+        print_value(&json!({"validation":report,"diagnostics":export.diagnostics}));
+        return Ok(if report.valid { 0 } else { 3 });
+    }
+    sync_export(args, &design, &request, cli.json)
+}
+
+fn prepare_export(
+    args: &ExportArgs,
+    figcraft_cli: Option<&Path>,
+) -> Result<(fig2slint_core::Design, Request)> {
+    let mut bundle = bridge::load(&args.input, figcraft_cli, None)?;
     args.apply_options(&mut bundle.request);
     let mappings: BTreeMap<Id, Mapping> = args
         .mappings
@@ -219,12 +233,15 @@ fn export(args: &ExportArgs, cli: &Cli) -> Result<u8> {
         .transpose()?
         .unwrap_or_default();
     if let Some(path) = &args.source_design {
+        let extensions = (
+            args.input.extension().and_then(|s| s.to_str()),
+            path.extension().and_then(|s| s.to_str()),
+        );
         ensure!(
-            args.input.extension().is_some_and(|s| s == "json")
-                && path.extension().is_some_and(|s| s == "figcraft"),
+            extensions == (Some("json"), Some("figcraft")),
             "--source-design pairs a JSON snapshot with a saved .figcraft document"
         );
-        let saved = bridge::load(path, cli.figcraft_cli.as_deref(), None)?;
+        let saved = bridge::load(path, figcraft_cli, None)?;
         bundle.supplement_vectors(&saved)?;
     }
     let design = bundle.adapt(&mappings)?;
@@ -232,12 +249,15 @@ fn export(args: &ExportArgs, cli: &Cli) -> Result<u8> {
         mappings,
         ..bundle.request
     };
-    if args.validate_only {
-        let export = generate_export(&design, &request, &BTreeMap::new(), &args.fonts)?;
-        let report = validate_export(&export)?;
-        print_value(&json!({"validation":report,"diagnostics":export.diagnostics}));
-        return Ok(if report.valid { 0 } else { 3 });
-    }
+    Ok((design, request))
+}
+
+fn sync_export(
+    args: &ExportArgs,
+    design: &fig2slint_core::Design,
+    request: &Request,
+    json: bool,
+) -> Result<u8> {
     let root = absolute(&args.output)?;
     let _lock = if args.dry_run {
         None
@@ -245,7 +265,7 @@ fn export(args: &ExportArgs, cli: &Cli) -> Result<u8> {
         Some(sync::lock(&root)?)
     };
     let previous = sync::read_manifest(&root)?;
-    let export = generate_export(&design, &request, &previous.symbols, &args.fonts)?;
+    let export = generate_export(design, request, &previous.symbols, &args.fonts)?;
     let plan = sync::plan(
         &root,
         &previous,
@@ -257,14 +277,14 @@ fn export(args: &ExportArgs, cli: &Cli) -> Result<u8> {
     )?;
     let conflict = plan.conflicts();
     if conflict || args.dry_run {
-        output(&plan, &export, cli.json, false, None)?;
+        output(&plan, &export, json, None);
         return Ok(if conflict { 4 } else { 0 });
     }
     let report = validate_export(&export)?;
     if report.valid {
         plan.apply(&root)?;
     }
-    output(&plan, &export, cli.json, report.valid, Some(&report))?;
+    output(&plan, &export, json, Some(&report));
     Ok(if report.valid { 0 } else { 3 })
 }
 
@@ -308,52 +328,52 @@ fn output(
     plan: &sync::Plan,
     export: &fig2slint_codegen::Export,
     json: bool,
-    applied: bool,
     validation: Option<&fig2slint_validation::Report>,
-) -> Result<()> {
+) {
+    let applied = validation.is_some_and(|report| report.valid);
     if json {
         print_value(
             &json!({"applied":applied,"changes":plan.changes,"screens":export.screens,
             "diagnostics":export.diagnostics,"validation":validation}),
         );
-    } else {
-        for change in &plan.changes {
-            if !matches!(
-                change.action,
-                sync::Action::Unchanged | sync::Action::KeepHandwritten
-            ) {
-                println!("{:?} {}", change.action, change.path);
-            }
-            if let Some(diff) = &change.diff {
-                println!("{diff}");
-            }
+        return;
+    }
+    for change in &plan.changes {
+        if !matches!(
+            change.action,
+            sync::Action::Unchanged | sync::Action::KeepHandwritten
+        ) {
+            println!("{:?} {}", change.action, change.path);
         }
-        for d in &export.diagnostics {
-            eprintln!(
-                "warning [{}] {} {}",
-                d.code,
-                d.node.as_deref().unwrap_or(""),
-                d.message
-            );
-        }
-        if let Some(report) = validation {
-            for f in &report.files {
-                for w in &f.warnings {
-                    eprintln!("{}: {w}", f.path);
-                }
-                for e in &f.errors {
-                    eprintln!("{}: {e}", f.path);
-                }
-            }
-            if applied {
-                println!(
-                    "Validated {} Slint files and applied export",
-                    report.files.len()
-                );
-            }
+        if let Some(diff) = &change.diff {
+            println!("{diff}");
         }
     }
-    Ok(())
+    for d in &export.diagnostics {
+        eprintln!(
+            "warning [{}] {} {}",
+            d.code,
+            d.node.as_deref().unwrap_or(""),
+            d.message
+        );
+    }
+    if let Some(report) = validation {
+        print_validation(report);
+    }
+}
+
+fn print_validation(report: &fig2slint_validation::Report) {
+    for file in &report.files {
+        for diagnostic in file.warnings.iter().chain(&file.errors) {
+            eprintln!("{}: {diagnostic}", file.path);
+        }
+    }
+    if report.valid {
+        println!(
+            "Validated {} Slint files and applied export",
+            report.files.len()
+        );
+    }
 }
 
 fn source_files(path: &Path) -> Result<Vec<PathBuf>> {

@@ -346,89 +346,119 @@ fn model(control: Control) -> Option<Model> {
     Some(Model { binding, event })
 }
 
-fn custom(out: &mut Source, depth: usize, state: &Widget) {
-    let Widget {
-        control,
-        definition,
-        id,
-        name: widget,
-        label,
-    } = state;
-    let control = *control;
-    let definition = *definition;
-    let select = matches!(
-        control,
-        Control::Checkbox | Control::Switch | Control::Radio
-    );
-    let focus = format!("{widget}-focus");
-    let enabled = if definition {
-        "root.control-enabled"
-    } else {
-        "true"
-    };
-    let checked = if definition {
-        "root.control-checked".into()
-    } else {
-        format!("{focus}.checked")
-    };
-    let role = match control {
-        Control::Radio => "radio-button",
-        Control::Checkbox | Control::Switch => "checkbox",
-        _ => "button",
-    };
-    if definition {
+struct CustomControl<'a> {
+    widget: &'a Widget,
+    focus: String,
+    enabled: &'static str,
+    checked: String,
+    role: &'static str,
+}
+
+impl<'a> CustomControl<'a> {
+    fn new(widget: &'a Widget) -> Self {
+        let focus = format!("{}-focus", widget.name);
+        let (enabled, checked) = if widget.definition {
+            ("root.control-enabled", "root.control-checked".into())
+        } else {
+            ("true", format!("{focus}.checked"))
+        };
+        let role = match widget.control {
+            Control::Radio => "radio-button",
+            Control::Checkbox | Control::Switch => "checkbox",
+            _ => "button",
+        };
+        Self {
+            widget,
+            focus,
+            enabled,
+            checked,
+            role,
+        }
+    }
+
+    fn selection(&self) -> bool {
+        matches!(
+            self.widget.control,
+            Control::Checkbox | Control::Switch | Control::Radio
+        )
+    }
+
+    fn action(&self) -> String {
+        let id = &self.widget.id;
+        let checked = &self.checked;
+        let next = match self.widget.control {
+            Control::Radio => "true".into(),
+            Control::Checkbox | Control::Switch => format!("!{checked}"),
+            _ => return format!("root.activated({id});"),
+        };
+        format!("{checked} = {next}; root.edited({id}, {checked} ? \"true\" : \"false\");")
+    }
+
+    fn declare(&self, out: &mut Source, depth: usize) {
         out.line(depth, "in property <bool> control-enabled: true;");
-        out.line(depth, format!("forward-focus: {focus};"));
-        if select {
+        out.line(depth, format!("forward-focus: {};", self.focus));
+        if self.selection() {
             out.line(depth, "in-out property <bool> control-checked: false;");
         }
     }
-    let action = if select {
-        let next = if control == Control::Radio {
-            "true".into()
+
+    fn behavior(&self, out: &mut Source, depth: usize) {
+        let Self {
+            widget,
+            focus,
+            enabled,
+            role,
+            ..
+        } = self;
+        let Widget { name, label, .. } = widget;
+        let action = self.action();
+        out.line(depth, "width: 100%; height: 100%;");
+        out.line(depth, format!("enabled: {enabled}; accessible-role: {role}; accessible-label: {label}; accessible-enabled: {enabled};"));
+        out.line(
+            depth,
+            format!("accessible-action-default => {{ {action} }}"),
+        );
+        out.line(depth, format!("key-pressed(event) => {{ if (event.text == Key.Return || event.text == \" \") {{ {action} return accept; }} return reject; }}"));
+        out.line(depth, format!("{name} := TouchArea {{"));
+        out.line(
+            depth + 1,
+            format!("enabled: {enabled}; width: 100%; height: 100%; mouse-cursor: pointer;"),
+        );
+        out.line(
+            depth + 1,
+            format!("clicked => {{ {focus}.focus(); {action} }}"),
+        );
+        out.line(depth, "}");
+    }
+
+    fn focus_ring(&self, out: &mut Source, depth: usize) {
+        let focus = &self.focus;
+        let widget = &self.widget.name;
+        let enabled = self.enabled;
+        let selected = if self.selection() {
+            format!("{} ? #285fe1 : ", self.checked)
         } else {
-            format!("!{checked}")
+            String::new()
         };
-        format!("{checked} = {next}; root.edited({id}, {checked} ? \"true\" : \"false\");")
-    } else {
-        format!("root.activated({id});")
-    };
-    out.line(depth, format!("{focus} := FocusScope {{"));
-    if select && !definition {
+        out.line(depth, "Rectangle {");
+        out.line(depth + 1, "width: 100%; height: 100%;");
+        out.line(depth + 1, format!("background: !{enabled} ? #88888833 : {widget}.pressed ? #00000033 : {widget}.has-hover ? #0000001a : #00000000;"));
+        out.line(depth + 1, format!("border-color: {focus}.has-focus ? #285fe1 : {selected}#00000000; border-width: 2px;"));
+        out.line(depth, "}");
+    }
+}
+
+fn custom(out: &mut Source, depth: usize, state: &Widget) {
+    let control = CustomControl::new(state);
+    if state.definition {
+        control.declare(out, depth);
+    }
+    out.line(depth, format!("{} := FocusScope {{", control.focus));
+    if !state.definition && control.selection() {
         out.line(depth + 1, "property <bool> checked: false;");
     }
-    out.line(depth + 1, "width: 100%; height: 100%;");
-    out.line(depth + 1, format!("enabled: {enabled}; accessible-role: {role}; accessible-label: {label}; accessible-enabled: {enabled};"));
-    out.line(
-        depth + 1,
-        format!("accessible-action-default => {{ {action} }}"),
-    );
-    out.line(depth + 1, format!("key-pressed(event) => {{ if (event.text == Key.Return || event.text == \" \") {{ {action} return accept; }} return reject; }}"));
-    out.line(depth + 1, format!("{widget} := TouchArea {{"));
-    out.line(
-        depth + 2,
-        format!("enabled: {enabled}; width: 100%; height: 100%; mouse-cursor: pointer;"),
-    );
-    out.line(
-        depth + 2,
-        format!("clicked => {{ {focus}.focus(); {action} }}"),
-    );
-    out.line(depth + 1, "}");
-    out.line(depth + 1, "Rectangle {");
-    let selected = if select {
-        format!("{checked} ? #285fe1 : ")
-    } else {
-        String::new()
-    };
-    out.line(depth + 2, "width: 100%; height: 100%;");
-    out.line(depth + 2, format!("background: !{enabled} ? #88888833 : {widget}.pressed ? #00000033 : {widget}.has-hover ? #0000001a : #00000000;"));
-    out.line(
-        depth + 2,
-        format!(
-            "border-color: {focus}.has-focus ? #285fe1 : {selected}#00000000; border-width: 2px;"
-        ),
-    );
-    out.line(depth + 1, "}");
+    control.behavior(out, depth + 1);
+    control.focus_ring(out, depth + 1);
     out.line(depth, "}");
 }
 

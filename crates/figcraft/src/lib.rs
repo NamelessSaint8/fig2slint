@@ -80,22 +80,26 @@ impl Bundle {
     }
 
     pub fn followup_calls(&self, cli: bool) -> Result<Vec<(Id, Call)>> {
-        let mut calls = BTreeMap::new();
+        let mut followups = AssetCalls {
+            vectors: cli,
+            raster: self.request.assets.raster,
+            calls: BTreeMap::new(),
+        };
         for page in entries(&self.pages) {
             let id = numeric_id(&page["id"])?;
-            calls.insert(
+            followups.calls.insert(
                 format!("page:{id}"),
                 call("node.get", json!({"id":id,"depth":1,"fields":["id"]})),
             );
         }
         for node in entries(&self.context["nodes"]) {
-            asset_calls(node, cli, self.request.assets.raster, &mut calls, 0)?;
+            followups.visit(node, 0)?;
         }
         ensure!(
-            calls.len() <= 2048,
+            followups.calls.len() <= 2048,
             "design exceeds the asset and page request limit"
         );
-        Ok(calls.into_iter().collect())
+        Ok(followups.calls.into_iter().collect())
     }
 
     pub fn accept(&mut self, key: Id, result: Json) {
@@ -157,6 +161,22 @@ impl Bundle {
         };
         adapter.mappings.extend(mappings.clone());
         adapter.read_tokens(&self.variables, &self.styles);
+        self.warn_document_properties(&mut adapter);
+        adapter.read_connections(&self.connections);
+        for raw in entries(&self.context["nodes"]) {
+            adapter.node(raw, None, 0)?;
+        }
+        adapter.design.pages = entries(&self.pages)
+            .map(|raw| self.read_page(raw, &adapter.ids))
+            .collect::<Result<_>>()?;
+        adapter.read_assets(&self.assets)?;
+        adapter.inherit_component_sets();
+        adapter.resolve_components();
+        adapter.design.validate()?;
+        Ok(adapter.design)
+    }
+
+    fn warn_document_properties(&self, adapter: &mut Adapter) {
         if self.context["document"]["colorProfile"] == "displayP3" {
             adapter.warn(
                 "color-profile",
@@ -171,92 +191,32 @@ impl Bundle {
                 "FigCraft breakpoint and responsive annotations require manual review",
             );
         }
-        for entry in entries(&self.connections["components"]) {
-            let Some(id) = entry["id"].as_u64() else {
-                continue;
-            };
-            for link in entries(&entry["links"]) {
-                if let Some(mapping) = s(&link["notes"]).strip_prefix("fig2slint:") {
-                    match serde_json::from_str(mapping.trim()) {
-                        Ok(mapping) => {
-                            adapter.mappings.entry(id.to_string()).or_insert(mapping);
-                        }
-                        Err(error) => adapter.warn(
-                            "mapping",
-                            None,
-                            format!("Code connection for {id}: {error}"),
-                        ),
-                    }
-                } else if entry["mapped"] == true {
-                    adapter.warn(
-                        "code-connection",
-                        None,
-                        format!("Code connection for {id} needs an explicit Fig2Slint mapping"),
-                    );
-                }
-            }
-        }
-        for raw in entries(&self.context["nodes"]) {
-            adapter.node(raw, None, 0)?;
-        }
-        for raw in entries(&self.pages) {
-            let id = numeric_id(&raw["id"])?.to_string();
-            let page = self
-                .page_roots
-                .get(&id)
-                .with_context(|| format!("missing roots for page {id}"))?;
-            ensure!(
-                numeric_id(&page["id"])?.to_string() == id,
-                "page response ID mismatch for {id}"
-            );
-            let roots = entries(&page["children"])
-                .map(|v| {
-                    let id = numeric_id(&v["id"])?;
-                    adapter
-                        .ids
-                        .get(&id)
-                        .cloned()
-                        .with_context(|| format!("missing top-level layer {id}"))
-                })
-                .collect::<Result<_>>()?;
-            adapter.design.pages.push(Page {
-                id,
-                name: s(&raw["name"]).into(),
-                roots,
-            });
-        }
-        let mut total = 0;
-        for (key, raw) in &self.assets {
-            let format = s(&raw["format"]);
-            let encoded = s(&raw["data"]);
-            if format.is_empty() || encoded.len() > MAX_ASSET.div_ceil(3) * 4 {
-                adapter.warn(
-                    "asset-unavailable",
-                    None,
-                    format!("Asset {key} could not be read or exceeded the size limit"),
-                );
-                continue;
-            }
-            let bytes = STANDARD
-                .decode(encoded)
-                .with_context(|| format!("invalid base64 for asset {key}"))?;
-            total += bytes.len();
-            ensure!(
-                total <= MAX_INPUT as usize,
-                "snapshot exceeds the asset budget"
-            );
-            adapter.design.assets.insert(
-                key.clone(),
-                Asset {
-                    format: format.into(),
-                    bytes,
-                },
-            );
-        }
-        adapter.inherit_component_sets();
-        adapter.resolve_components();
-        adapter.design.validate()?;
-        Ok(adapter.design)
+    }
+
+    fn read_page(&self, raw: &Json, ids: &BTreeMap<u64, Id>) -> Result<Page> {
+        let source = numeric_id(&raw["id"])?;
+        let id = source.to_string();
+        let page = self
+            .page_roots
+            .get(&id)
+            .with_context(|| format!("missing roots for page {id}"))?;
+        ensure!(
+            numeric_id(&page["id"])? == source,
+            "page response ID mismatch for {id}"
+        );
+        let roots = entries(&page["children"])
+            .map(|v| {
+                let id = numeric_id(&v["id"])?;
+                ids.get(&id)
+                    .cloned()
+                    .with_context(|| format!("missing top-level layer {id}"))
+            })
+            .collect::<Result<_>>()?;
+        Ok(Page {
+            id,
+            name: s(&raw["name"]).into(),
+            roots,
+        })
     }
 }
 
@@ -285,27 +245,45 @@ fn vector_records<'a>(
     Ok(())
 }
 
-fn asset_calls(
-    raw: &Json,
-    cli: bool,
+struct AssetCalls {
+    vectors: bool,
     raster: bool,
-    calls: &mut BTreeMap<Id, Call>,
-    depth: usize,
-) -> Result<()> {
-    ensure!(depth <= MAX_DEPTH, "FigCraft snapshot is too deeply nested");
-    let p = &raw["explicit"];
-    for paint in
-        entries(&p["fills"]).filter(|v| raster && v["visible"] != false && v["type"] == "image")
-    {
-        if let Some(image) = paint["image"].as_str() {
-            calls
+    calls: BTreeMap<Id, Call>,
+}
+
+impl AssetCalls {
+    fn visit(&mut self, raw: &Json, depth: usize) -> Result<()> {
+        ensure!(depth <= MAX_DEPTH, "FigCraft snapshot is too deeply nested");
+        if self.raster {
+            self.image_calls(&raw["explicit"]["fills"]);
+        }
+        if self.vectors {
+            self.vector_call(raw)?;
+        }
+        for child in entries(&raw["children"]) {
+            self.visit(child, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn image_calls(&mut self, fills: &Json) {
+        let images = entries(fills)
+            .filter(|paint| paint["visible"] != false)
+            .filter(|paint| paint["type"] == "image")
+            .filter_map(|paint| paint["image"].as_str());
+        for image in images {
+            self.calls
                 .entry(format!("image:{image}"))
                 .or_insert_with(|| call("image.data", json!({"image":image})));
         }
     }
-    if cli && is_vector(s(&raw["type"])) {
+
+    fn vector_call(&mut self, raw: &Json) -> Result<()> {
+        if !is_vector(s(&raw["type"])) {
+            return Ok(());
+        }
         let id = numeric_id(&raw["id"])?;
-        calls.insert(
+        self.calls.insert(
             format!("vector:{id}"),
             call(
                 "file.export",
@@ -314,11 +292,8 @@ fn asset_calls(
                 }),
             ),
         );
+        Ok(())
     }
-    for child in entries(&raw["children"]) {
-        asset_calls(child, cli, raster, calls, depth + 1)?;
-    }
-    Ok(())
 }
 
 fn entries(value: &Json) -> impl Iterator<Item = &Json> {
@@ -388,6 +363,71 @@ impl Adapter {
         self.design
             .diagnostics
             .push(Diagnostic::warning(code, id, message));
+    }
+
+    fn read_connections(&mut self, connections: &Json) {
+        for entry in entries(&connections["components"]) {
+            let Some(id) = entry["id"].as_u64() else {
+                continue;
+            };
+            let mapped = entry["mapped"] == true;
+            for link in entries(&entry["links"]) {
+                self.read_connection(id, s(&link["notes"]), mapped);
+            }
+        }
+    }
+
+    fn read_connection(&mut self, id: u64, notes: &str, mapped: bool) {
+        match notes.strip_prefix("fig2slint:") {
+            Some(mapping) => match serde_json::from_str(mapping.trim()) {
+                Ok(mapping) => {
+                    self.mappings.entry(id.to_string()).or_insert(mapping);
+                }
+                Err(error) => self.warn(
+                    "mapping",
+                    None,
+                    format!("Code connection for {id}: {error}"),
+                ),
+            },
+            None if mapped => self.warn(
+                "code-connection",
+                None,
+                format!("Code connection for {id} needs an explicit Fig2Slint mapping"),
+            ),
+            None => {}
+        }
+    }
+
+    fn read_assets(&mut self, assets: &BTreeMap<Id, Json>) -> Result<()> {
+        let mut total = 0;
+        for (key, raw) in assets {
+            let format = s(&raw["format"]);
+            let encoded = s(&raw["data"]);
+            if format.is_empty() || encoded.len() > MAX_ASSET.div_ceil(3) * 4 {
+                self.warn(
+                    "asset-unavailable",
+                    None,
+                    format!("Asset {key} could not be read or exceeded the size limit"),
+                );
+                continue;
+            }
+            let bytes = STANDARD
+                .decode(encoded)
+                .with_context(|| format!("invalid base64 for asset {key}"))?;
+            total += bytes.len();
+            ensure!(
+                total <= MAX_INPUT as usize,
+                "snapshot exceeds the asset budget"
+            );
+            self.design.assets.insert(
+                key.clone(),
+                Asset {
+                    format: format.into(),
+                    bytes,
+                },
+            );
+        }
+        Ok(())
     }
 }
 

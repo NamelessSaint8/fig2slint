@@ -31,8 +31,8 @@ def text(name, value, size=16, **props):
     }
 
 
-def mapped(name, control, style="native", label=None, **props):
-    semantic = {"control": control, "style": style}
+def mapped(name, control, label=None, **props):
+    semantic = {"control": control, "style": "custom" if control == "radio" else "native"}
     if label is not None:
         semantic["label"] = label
     return layer("component", name, 224, 46, pluginData={
@@ -116,7 +116,7 @@ def library_layers():
         ("Help overlay", "tooltip", None), ("Confirmation panel", "dialog", None), ("Status card", "card", None),
     ]
     catalog = [
-        mapped(name, control, "custom" if control == "radio" else "native", label,
+        mapped(name, control, label,
                fill="#E9F5F6", cornerRadius=6)
         for name, control, label in specs
     ]

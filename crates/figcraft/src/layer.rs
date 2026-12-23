@@ -50,7 +50,6 @@ impl Adapter {
             source,
             id,
         } = *layer;
-        let number = |key: &str| n(&p[key], n(&d[key], n(&d["absoluteBounds"][key], 0.0)));
         let k = kind(s(&layer.raw["type"]));
         let (fill, image, stroke) = self.paints(p, id, k);
         let layout = self.layout(&p["layout"], id);
@@ -65,30 +64,18 @@ impl Adapter {
         let text = (k == Kind::Text).then(|| self.text_layer(p, id));
         let (properties, override_values) = self.layer_properties(p, id);
         let mapping = self.control_mapping(layer);
-        let grid = &d["gridCell"];
-        let cell = (!grid.is_null()).then(|| Cell {
-            row: index(&grid["row"], 0),
-            column: index(&grid["column"], 0),
-            row_span: index(&grid["rowSpan"], 1).max(1),
-            column_span: index(&grid["columnSpan"], 1).max(1),
-        });
         let bindings = self.layer_bindings(p);
         Node {
             id: id.to_owned(),
             source: source.to_string(),
             name: s(&layer.raw["name"]).into(),
             kind: k,
-            bounds: Bounds {
-                x: number("x"),
-                y: number("y"),
-                width: number("width"),
-                height: number("height"),
-            },
+            bounds: layer.bounds(),
             parent: parent.map(str::to_owned),
             children: vec![],
             visible: p["visible"] != false,
             opacity: n(&p["opacity"], 1.0).clamp(0.0, 1.0),
-            rotation: number("rotation"),
+            rotation: layer.coordinate("rotation"),
             clip: p["clip"] == true,
             fill,
             stroke,
@@ -109,7 +96,7 @@ impl Adapter {
                 anchor(&p["constraints"]["horizontal"]),
                 anchor(&p["constraints"]["vertical"]),
             ],
-            cell,
+            cell: grid_cell(&d["gridCell"]),
             component: None,
             properties,
             overrides: override_values,
@@ -150,7 +137,7 @@ impl Adapter {
         k: Kind,
     ) -> (Option<String>, Option<ImageRef>, Option<String>) {
         let fills: Vec<_> = visible_paints(&p["fills"]).collect();
-        if k != Kind::Vector && fills.len() > 1 {
+        if !matches!((k, fills.len()), (Kind::Vector, _) | (_, 0..=1)) {
             self.warn(
                 "multiple-fills",
                 Some(id),
@@ -184,7 +171,7 @@ impl Adapter {
             n(&paint["opacity"], 1.0) != 1.0,
             fields(&paint["filters"]).any(|(_, value)| n(value, 0.0) != 0.0),
         ];
-        if transforms.into_iter().any(|present| present) {
+        if transforms.contains(&true) {
             self.warn(
                 "image-transform",
                 Some(id),
@@ -205,7 +192,7 @@ impl Adapter {
     fn stroke(&mut self, p: &Json, id: &str, k: Kind) -> Option<String> {
         let paints: Vec<_> = visible_paints(&p["strokes"]).collect();
         let stroke = paints.last().and_then(|v| color(&v["color"]));
-        if k == Kind::Vector || paints.is_empty() {
+        if matches!((k, paints.len()), (Kind::Vector, _) | (_, 0)) {
             return stroke;
         }
         let approximated = [
@@ -215,7 +202,7 @@ impl Adapter {
             !p["dashes"].is_null(),
             !p["strokeSides"].is_null(),
         ];
-        if approximated.into_iter().any(|present| present) {
+        if approximated.contains(&true) {
             self.warn(
                 "stroke",
                 Some(id),
@@ -233,12 +220,14 @@ impl Adapter {
                     "grid" => Flow::Grid,
                     _ => Flow::Vertical,
                 };
-                if l["wrap"] == true
-                    || l["reverseZ"] == true
-                    || l["crossAlign"] == "baseline"
-                    || entries(&l["columnTracks"]).next().is_some()
-                    || entries(&l["rowTracks"]).next().is_some()
-                {
+                let approximated = [
+                    l["wrap"] == true,
+                    l["reverseZ"] == true,
+                    l["crossAlign"] == "baseline",
+                    entries(&l["columnTracks"]).next().is_some(),
+                    entries(&l["rowTracks"]).next().is_some(),
+                ];
+                if approximated.contains(&true) {
                     self.warn("layout", Some(id), "Wrap, baseline alignment, reverse stacking or explicit grid tracks are approximated");
                 }
                 Some(Layout {
@@ -264,7 +253,7 @@ impl Adapter {
     }
 
     fn warn_visual_properties(&mut self, p: &Json, id: &str) {
-        for key in [
+        let properties = [
             "effects",
             "interactions",
             "cornerSmoothing",
@@ -273,26 +262,25 @@ impl Adapter {
             "paragraphSpacing",
             "paragraphIndent",
             "maxLines",
-        ] {
-            let property = &p[key];
-            if !property.is_null()
-                && property != false
-                && property.as_f64() != Some(0.0)
-                && property.as_array().is_none_or(|v| !v.is_empty())
-            {
-                self.warn(
-                    "visual-property",
-                    Some(id),
-                    format!("Review FigCraft property {key}; it has no generated equivalent"),
-                );
-            }
-        }
-        if p["isMask"] == true
-            || p["overflow"].as_str().is_some_and(|v| v != "none")
-            || p["blend"]
-                .as_str()
-                .is_some_and(|v| v != "normal" && v != "passThrough")
+        ];
+        for key in properties
+            .into_iter()
+            .filter(|key| has_visual_effect(&p[key]))
         {
+            self.warn(
+                "visual-property",
+                Some(id),
+                format!("Review FigCraft property {key}; it has no generated equivalent"),
+            );
+        }
+        let compositing = [
+            p["isMask"] == true,
+            p["overflow"].as_str().is_some_and(|v| v != "none"),
+            p["blend"]
+                .as_str()
+                .is_some_and(|v| !matches!(v, "normal" | "passThrough")),
+        ];
+        if compositing.contains(&true) {
             self.warn(
                 "compositing",
                 Some(id),
@@ -322,11 +310,13 @@ impl Adapter {
                 "Mixed text styles are approximated with the base style",
             );
         }
-        if !matches!(s(&p["lineHeight"]), "" | "Auto" | "auto")
-            || p["textAlign"] == "justified"
-            || p["textCase"].as_str().is_some_and(|v| v != "original")
-            || p["textDecoration"].as_str().is_some_and(|v| v != "none")
-        {
+        let approximated = [
+            !matches!(s(&p["lineHeight"]), "" | "Auto" | "auto"),
+            p["textAlign"] == "justified",
+            p["textCase"].as_str().is_some_and(|v| v != "original"),
+            p["textDecoration"].as_str().is_some_and(|v| v != "none"),
+        ];
+        if approximated.contains(&true) {
             self.warn(
                 "typography",
                 Some(id),
@@ -393,23 +383,59 @@ impl Adapter {
 
     fn layer_bindings(&self, p: &Json) -> BTreeMap<String, Id> {
         let mut bindings = string_fields(&p["boundVariables"]);
-        if let Some(style) = p["styles"]["text"].as_str() {
-            for key in ["fontSize", "fontFamily", "letterSpacing"] {
-                let style_key = format!("style:{style}:{key}");
-                if self.design.tokens.contains_key(&style_key) {
-                    bindings.entry(key.into()).or_insert(style_key);
-                }
-            }
-        }
-        for field in ["fill", "stroke"] {
-            if let Some(style) = p["styles"][field].as_str() {
-                let style_key = format!("style:{style}:color");
-                if self.design.tokens.contains_key(&style_key) {
-                    bindings.entry(field.into()).or_insert(style_key);
-                }
-            }
+        let styles = &p["styles"];
+        let fields = [
+            ("text", "fontSize", "fontSize"),
+            ("text", "fontFamily", "fontFamily"),
+            ("text", "letterSpacing", "letterSpacing"),
+            ("fill", "fill", "color"),
+            ("stroke", "stroke", "color"),
+        ];
+        let candidates = fields.into_iter().filter_map(|(style, property, token)| {
+            let style = styles[style].as_str()?;
+            Some((property, format!("style:{style}:{token}")))
+        });
+        for (property, key) in candidates.filter(|(_, key)| self.design.tokens.contains_key(key)) {
+            bindings.entry(property.into()).or_insert(key);
         }
         bindings
+    }
+}
+
+impl LayerInput<'_> {
+    fn bounds(&self) -> Bounds {
+        Bounds {
+            x: self.coordinate("x"),
+            y: self.coordinate("y"),
+            width: self.coordinate("width"),
+            height: self.coordinate("height"),
+        }
+    }
+
+    fn coordinate(&self, key: &str) -> f64 {
+        let derived = self.derived;
+        n(
+            &self.explicit[key],
+            n(&derived[key], n(&derived["absoluteBounds"][key], 0.0)),
+        )
+    }
+}
+
+fn grid_cell(grid: &Json) -> Option<Cell> {
+    (!grid.is_null()).then(|| Cell {
+        row: index(&grid["row"], 0),
+        column: index(&grid["column"], 0),
+        row_span: index(&grid["rowSpan"], 1).max(1),
+        column_span: index(&grid["columnSpan"], 1).max(1),
+    })
+}
+
+fn has_visual_effect(value: &Json) -> bool {
+    match value {
+        Json::Null | Json::Bool(false) => false,
+        Json::Number(number) => number.as_f64() != Some(0.0),
+        Json::Array(items) => !items.is_empty(),
+        _ => true,
     }
 }
 
@@ -420,7 +446,10 @@ fn visible_paints(raw: &Json) -> impl Iterator<Item = &Json> {
 fn solid_color(paint: &Json) -> Option<String> {
     let mut fill = color(&paint["color"])?;
     let opacity = n(&paint["opacity"], 1.0);
-    if opacity == 1.0 || !fill.is_ascii() || !matches!(fill.len(), 7 | 9) {
+    if opacity == 1.0 {
+        return Some(fill);
+    }
+    if !matches!((fill.is_ascii(), fill.len()), (true, 7 | 9)) {
         return Some(fill);
     }
     let alpha = fill
