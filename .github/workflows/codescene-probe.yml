@@ -11,6 +11,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Verify installed CLI and CodeScene outputs
         env:
           CS_ACCESS_TOKEN: ${{ secrets.CS_ACCESS_TOKEN }}
@@ -33,3 +34,14 @@ jobs:
           jq --arg id "$repo_id" '{keys:keys, repo_count:(.repositories // [] | length), matches:[.repositories[]? | select((.repository_id | ascii_downcase | contains("fig2slint")) or (.repository_id == $id))]}' "$RUNNER_TEMP/apps.json"
           curl -sS -o "$RUNNER_TEMP/projects.json" -w 'List HTTP %{http_code}\n' -H "Authorization: Bearer $CS_ACCESS_TOKEN" https://api.codescene.io/v2/projects
           jq '{keys:keys, matches:[.projects[]? | select((.name // "") | ascii_downcase | contains("fig2slint")) | {id,name,keys:keys}]}' "$RUNNER_TEMP/projects.json"
+
+          printf 'def probe():\n    return 1\n' > scripts/codehealth_probe.py
+          git add scripts/codehealth_probe.py
+          "$cs" delta --staged --error-on-warnings --output-format json --include-metadata | jq .
+          git ls-files -- 'crates/**/*.rs' 'scripts/*.py' | "$cs" review --file-list - --output-format jsonl |
+            jq -cs 'map({path,score, findings:[.review[]? | {category, name, details}]})'
+          api=https://api.codescene.io/v2/projects/89645
+          curl -fsS -H "Authorization: Bearer $CS_ACCESS_TOKEN" "$api/analyses/latest" |
+            jq '{id, revisions:.analysis_repo_revisions, average:.high_level_metrics.code_health_weighted_average_current, worst:.high_level_metrics.code_health_now_worst_performer}'
+          curl -fsS -H "Authorization: Bearer $CS_ACCESS_TOKEN" "$api/analyses/latest/files" |
+            jq '{page, keys:(.files[0]|keys), example:[.files[] | select((.name // "")=="lib.rs") | {name,path,code_health,lines_of_code}][0]}'
