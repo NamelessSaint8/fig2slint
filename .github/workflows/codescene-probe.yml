@@ -28,7 +28,9 @@ jobs:
           "$cs" review --output-format json crates/core/src/lib.rs scripts/test-plugin.py | jq 'map({keys:keys,details:(.review // .) | keys})' || true
           "$cs" review --output-format jsonl crates/core/src/lib.rs scripts/test-plugin.py | jq -c '{keys:keys, score, name, details:((.review // {})|keys)}' || true
           "$cs" delta --output-format json --include-metadata | jq .
-          echo 'Project data'
+          "$cs" review --output-format json "HEAD:./scripts/test-plugin.py" | jq -c '{type:type, keys:keys, score}'
+          "$cs" check --output-format json "HEAD:./scripts/test-plugin.py" | jq -c .
+          echo 'Project data' 
           repo_id=$(jq -r .repository.id "$GITHUB_EVENT_PATH")
           curl -sS -o "$RUNNER_TEMP/apps.json" -w 'Project HTTP %{http_code}\n' -H "Authorization: Bearer $CS_ACCESS_TOKEN" https://api.codescene.io/v2/mcp/repository-projects
           jq --arg id "$repo_id" '{keys:keys, repo_count:(.repositories // [] | length), matches:[.repositories[]? | select((.repository_id | ascii_downcase | contains("fig2slint")) or (.repository_id == $id))]}' "$RUNNER_TEMP/apps.json"
