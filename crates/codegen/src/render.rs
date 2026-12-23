@@ -30,7 +30,14 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
         scope.modes.extend(node.modes.clone());
         let visible = scope
             .property_reference(&node.visible_property)
-            .or_else(|| generator.binding(node, ("visible", ValueType::Bool), &scope, out));
+            .or_else(|| {
+                generator.binding(
+                    node,
+                    "visible",
+                    ValueType::Bool,
+                    BoundSource { scope: &scope, out },
+                )
+            });
         if (node.visible, visible.is_some()) == (false, false) {
             return;
         }
@@ -263,13 +270,27 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
     }
 
     fn binding(&mut self, node: &Node, key: &str, ty: ValueType) -> Option<String> {
-        self.generator
-            .binding(node, (key, ty), self.scope, self.out)
+        self.generator.binding(
+            node,
+            key,
+            ty,
+            BoundSource {
+                scope: self.scope,
+                out: self.out,
+            },
+        )
     }
 
     fn length(&mut self, node: &Node, key: &str, value: f64) -> String {
-        self.generator
-            .length(node, (key, value), self.scope, self.out)
+        self.generator.length(
+            node,
+            key,
+            value,
+            BoundSource {
+                scope: self.scope,
+                out: self.out,
+            },
+        )
     }
 
     fn paint(&mut self, node: &Node, key: &str, value: Option<&str>) -> Option<String> {

@@ -328,10 +328,11 @@ impl Generator<'_> {
     fn binding(
         &mut self,
         node: &Node,
-        (key, ty): (&str, ValueType),
-        scope: &RenderScope<'_>,
-        out: &mut Source,
+        key: &str,
+        ty: ValueType,
+        destination: BoundSource<'_, '_>,
     ) -> Option<String> {
+        let BoundSource { scope, out } = destination;
         let id = node.bindings.get(key).or_else(|| match key {
             "fill" => node.bindings.get("fills/0/color"),
             "stroke" => node.bindings.get("strokes/0/color"),
@@ -365,11 +366,11 @@ impl Generator<'_> {
     fn length(
         &mut self,
         node: &Node,
-        (key, value): (&str, f64),
-        scope: &RenderScope<'_>,
-        out: &mut Source,
+        key: &str,
+        value: f64,
+        destination: BoundSource<'_, '_>,
     ) -> String {
-        self.binding(node, (key, ValueType::Number), scope, out)
+        self.binding(node, key, ValueType::Number, destination)
             .map_or_else(|| px(value), |v| format!("{v} * 1px"))
     }
 
@@ -483,6 +484,11 @@ impl RenderScope<'_> {
             .filter(|key| self.properties.contains_key(*key))
             .map(|key| format!("root.{}", property(key)))
     }
+}
+
+struct BoundSource<'a, 'scope> {
+    scope: &'a RenderScope<'scope>,
+    out: &'a mut Source,
 }
 
 #[derive(Clone, Copy)]

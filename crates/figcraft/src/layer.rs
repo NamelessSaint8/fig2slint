@@ -43,13 +43,9 @@ impl Adapter {
     }
 
     fn describe_layer(&mut self, layer: &LayerInput<'_>, parent: Option<&str>) -> Node {
-        let LayerInput {
-            raw: _,
-            explicit: p,
-            derived: d,
-            source,
-            id,
-        } = *layer;
+        let p = layer.explicit;
+        let id = layer.id;
+        let source = layer.source;
         let k = kind(s(&layer.raw["type"]));
         let (fill, image, stroke) = self.paints(p, id, k);
         let layout = self.layout(&p["layout"], id);
@@ -96,7 +92,7 @@ impl Adapter {
                 anchor(&p["constraints"]["horizontal"]),
                 anchor(&p["constraints"]["vertical"]),
             ],
-            cell: grid_cell(&d["gridCell"]),
+            cell: grid_cell(&layer.derived["gridCell"]),
             component: None,
             properties,
             overrides: override_values,

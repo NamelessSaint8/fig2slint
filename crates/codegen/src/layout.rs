@@ -93,9 +93,15 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
             let size = axis.size();
             let (offset, length) = axis.dimensions(node.bounds);
             let (_, extent) = axis.dimensions(parent.bounds);
-            let length_px = self
-                .generator
-                .length(node, (size, length), self.scope, self.out);
+            let length_px = self.generator.length(
+                node,
+                size,
+                length,
+                BoundSource {
+                    scope: self.scope,
+                    out: self.out,
+                },
+            );
             let (x, w) = fixed_axis(
                 node.anchors[axis.index()],
                 size,
@@ -116,9 +122,15 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
             let size = axis.size();
             let direction = axis.direction();
             let (_, length) = axis.dimensions(node.bounds);
-            let length_px = self
-                .generator
-                .length(node, (size, length), self.scope, self.out);
+            let length_px = self.generator.length(
+                node,
+                size,
+                length,
+                BoundSource {
+                    scope: self.scope,
+                    out: self.out,
+                },
+            );
             match sizing {
                 Size::Fixed => self.out.line(
                     self.depth,
@@ -153,17 +165,29 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
         let index = axis.index();
         let (min, max) = axis.limits();
         if let Some(value) = node.min[index] {
-            let minimum = self
-                .generator
-                .length(node, (min, value), self.scope, self.out);
+            let minimum = self.generator.length(
+                node,
+                min,
+                value,
+                BoundSource {
+                    scope: self.scope,
+                    out: self.out,
+                },
+            );
             self.out
                 .line(self.depth, format!("min-{}: {minimum};", axis.size()));
         }
         if let Some(value) = node.max[index] {
             let value = value.max(node.min[index].unwrap_or_default());
-            let maximum = self
-                .generator
-                .length(node, (max, value), self.scope, self.out);
+            let maximum = self.generator.length(
+                node,
+                max,
+                value,
+                BoundSource {
+                    scope: self.scope,
+                    out: self.out,
+                },
+            );
             self.out
                 .line(self.depth, format!("max-{}: {maximum};", axis.size()));
         }
@@ -222,9 +246,15 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
     }
 
     fn layout_rules(&mut self, node: &Node, layout: &Layout, cross: bool) {
-        let gap = self
-            .generator
-            .length(node, ("gap", layout.gap), self.scope, self.out);
+        let gap = self.generator.length(
+            node,
+            "gap",
+            layout.gap,
+            BoundSource {
+                scope: self.scope,
+                out: self.out,
+            },
+        );
         let spacing = if cross {
             let main_axis = usize::from(matches!(layout.flow, Flow::Vertical));
             let fill = node
@@ -237,9 +267,15 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
                 align(layout.cross)
             )
         } else {
-            let row_gap =
-                self.generator
-                    .length(node, ("crossGap", layout.cross_gap), self.scope, self.out);
+            let row_gap = self.generator.length(
+                node,
+                "crossGap",
+                layout.cross_gap,
+                BoundSource {
+                    scope: self.scope,
+                    out: self.out,
+                },
+            );
             format!("spacing-horizontal: {gap}; spacing-vertical: {row_gap};")
         };
         self.out.line(self.depth + 1, spacing);
@@ -252,9 +288,15 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
         .into_iter()
         .zip(layout.padding)
         {
-            let amount = self
-                .generator
-                .length(node, (key, value), self.scope, self.out);
+            let amount = self.generator.length(
+                node,
+                key,
+                value,
+                BoundSource {
+                    scope: self.scope,
+                    out: self.out,
+                },
+            );
             self.out
                 .line(self.depth + 1, format!("padding-{side}: {amount};"));
         }
