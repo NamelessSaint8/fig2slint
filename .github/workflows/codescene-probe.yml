@@ -1,0 +1,35 @@
+name: CodeScene contract probe
+on:
+  push:
+    branches: [ci/codescene-probe]
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify installed CLI and CodeScene outputs
+        env:
+          CS_ACCESS_TOKEN: ${{ secrets.CS_ACCESS_TOKEN }}
+          CS_DISABLE_VERSION_CHECK: '1'
+        run: |
+          set -eu
+          test -n "$CS_ACCESS_TOKEN"
+          curl -fsSL -o "$RUNNER_TEMP/cs.zip" https://downloads.codescene.io/enterprise/cli/cs-linux-amd64-2901d618cbb00bcc500cf96f6106db9cfada3edd.zip
+          echo "398b4aa36dca8e79712e6191da53c8c4ffbc421dcc2658d65dbe7b5e00fa7224  $RUNNER_TEMP/cs.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/cs.zip" -d "$RUNNER_TEMP/cs"
+          chmod +x "$RUNNER_TEMP/cs/cs"
+          cs="$RUNNER_TEMP/cs/cs"
+          "$cs" version
+          "$cs" review --output-format json crates/core/src/lib.rs scripts/test-plugin.py | jq 'map({keys:keys,details:(.review // .) | keys})' || true
+          "$cs" review --output-format jsonl crates/core/src/lib.rs scripts/test-plugin.py | jq -c '{keys:keys, score, name, details:((.review // {})|keys)}' || true
+          "$cs" delta --output-format json --include-metadata | jq .
+          echo 'Project data'
+          repo_id=$(jq -r .repository.id "$GITHUB_EVENT_PATH")
+          curl -sS -o "$RUNNER_TEMP/apps.json" -w 'Project HTTP %{http_code}\n' -H "Authorization: Bearer $CS_ACCESS_TOKEN" https://api.codescene.io/v2/mcp/repository-projects
+          jq --arg id "$repo_id" '{keys:keys, repo_count:(.repositories // [] | length), matches:[.repositories[]? | select((.repository_id | ascii_downcase | contains("fig2slint")) or (.repository_id == $id))]}' "$RUNNER_TEMP/apps.json"
+          curl -sS -o "$RUNNER_TEMP/projects.json" -w 'List HTTP %{http_code}\n' -H "Authorization: Bearer $CS_ACCESS_TOKEN" https://api.codescene.io/v2/projects
+          jq '{keys:keys, matches:[.projects[]? | select((.name // "") | ascii_downcase | contains("fig2slint")) | {id,name,keys:keys}]}' "$RUNNER_TEMP/projects.json"
