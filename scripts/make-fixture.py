@@ -15,7 +15,8 @@ def command(name, /, **params):
     return {"command": name, "params": params}
 
 
-def layer(kind, name, /, width=None, height=None, children=None, **props):
+def layer(kind, name, /, *dimensions, children=None, **props):
+    width, height = dimensions or (None, None)
     return {key: value for key, value in {
         "type": kind, "name": name, "width": width, "height": height,
         "children": children, "props": props,
@@ -56,29 +57,10 @@ def landscape():
     return base64.b64encode(png).decode()
 
 
-def run(cli, work, steps, output, source=None):
-    script = work / "commands.json"
-    script.write_text(json.dumps(steps))
-    args = [cli, "run", "--no-system-fonts", str(script), "--out", str(output)]
-    if source is not None:
-        args += ["--in", str(source)]
-    result = subprocess.run(args, capture_output=True, text=True, check=True)
-    return [json.loads(line)["result"] for line in result.stdout.splitlines()]
+PANEL = dict(layout="vertical", padding=20, gap=12, fill="#FFFFFF", cornerRadius=14)
 
 
-def build(cli, work, output):
-    panel = dict(layout="vertical", padding=20, gap=12, fill="#FFFFFF", cornerRadius=14)
-    nav_action = layer(
-        "component", "Primary action", 170, 43,
-        children=[text("Action label", "Open report", 14, fontWeight=600)],
-        layout="horizontal", padding=12, crossAlign="center", fill="#BDEFF4", cornerRadius=8,
-        pluginData={"fig2slint.mapping": '{"control":"button","style":"custom"}'},
-    )
-    card = layer("component", "Metric card", 220, 108, children=[
-        text("Metric", "42", 30, fontWeight=700),
-        text("Metric label", "Active projects", 14),
-        text("Caption", "Updated today", 12),
-    ], **panel)
+def screen_layers():
     dashboard = layer("frame", "Dashboard", 880, 600, children=[
         layer("frame", "Header", 832, 68, children=[
             text("Screen title", "Operations dashboard", 28, fontWeight=700, sizingH="fill"),
@@ -101,13 +83,28 @@ def build(cli, work, output):
                       text("Theme label", "Theme", gridColumn=0, gridRow=1)], fill="none"),
         layer("ellipse", "Status dot", 16, 16, fill="#38956B"),
         layer("rectangle", "Status swatch", 66, 22, stroke="#276473", strokeWeight=1, strokeAlign="inside", fill="#BDEFF4", cornerRadius=[4, 8, 4, 8]),
-    ], **panel)
+    ], **PANEL)
 
     login = layer("frame", "Login", 540, 460, children=[
         text("Title", "Sign in", 30, fontWeight=700, sizingH="fill"),
         text("Instructions", "Use your workspace account.", sizingH="fill"),
     ], layout="vertical", gap=16, padding=28, fill="#F4FAFB")
 
+    return [dashboard, settings, login]
+
+
+def library_layers():
+    nav_action = layer(
+        "component", "Primary action", 170, 43,
+        children=[text("Action label", "Open report", 14, fontWeight=600)],
+        layout="horizontal", padding=12, crossAlign="center", fill="#BDEFF4", cornerRadius=8,
+        pluginData={"fig2slint.mapping": '{"control":"button","style":"custom"}'},
+    )
+    card = layer("component", "Metric card", 220, 108, children=[
+        text("Metric", "42", 30, fontWeight=700),
+        text("Metric label", "Active projects", 14),
+        text("Caption", "Updated today", 12),
+    ], **PANEL)
     specs = [
         ("Email field", "text-input", "Email"), ("Password field", "password-input", "Password"),
         ("Remember me", "checkbox", "Remember me"), ("Notifications switch", "switch", "Notifications"),
@@ -127,64 +124,104 @@ def build(cli, work, output):
         layer("frame", "General", 300, 80, children=[text("General label", "General preferences")]),
         layer("frame", "Advanced", 300, 80, children=[text("Advanced label", "Advanced preferences")]),
     ])
-    source = work / "base.figcraft"
-    run(cli, work, [command("file.rename", name="Operations workspace"),
-                    command("page.rename", name="Application"),
-                    *[command("node.create", **v) for v in [dashboard, settings, login]],
-                    command("page.add", name="Library")], source)
-    names = ["Primary action", "Metric card", *(name for name, _, _ in specs), "Example tabs"]
-    library = work / "library.figcraft"
-    # Arrange originals in a library grid so designers can inspect them.
-    results = run(cli, work, [command("node.create", **v, x=(index % 4) * 270, y=(index // 4) * 146)
-                             for index, v in enumerate([nav_action, card, *catalog, tabs])], library, source)
-    ids = {name: row["id"] for name, row in zip(names, results)}
-    children = {name: row.get("children", []) for name, row in zip(names, results)}
-    steps = [
-        command("page.select", index=0),
-        command("node.find", name="Dashboard"),
-        command("node.find", name="Settings", type="frame"),
-        command("node.find", name="Login"),
-        command("node.find", name="Summary"),
-        command("node.find", name="Preferences"),
-        command("node.find", name="Cover"),
-    ]
-    query = work / "query.figcraft"
-    _, *found = run(cli, work, steps, query, library)
-    dashboard_id, settings_id, login_id, summary_id, grid_id, cover_id = [v["ids"][0] for v in found]
-    themed = work / "themed.figcraft"
-    results = run(cli, work, [
-        command("variable.createCollection", name="Palette", modes=["Light", "Dark"]),
-        command("variable.create", collection="Palette", name="surface", type="color", values={"Light":"#F4FAFB","Dark":"#22323E"}),
-        command("variable.create", collection="Palette", name="screen-background", type="color", value={"alias":"surface"}),
-        command("variable.bind", ids=[dashboard_id, login_id], field="fill", variable="screen-background"),
-        command("variable.createCollection", name="Sizing", modes=["Default"]),
-        command("variable.create", collection="Sizing", name="screen-padding", type="number", value=24),
-        command("variable.bind", ids=[dashboard_id], field="paddingTop", variable="screen-padding"),
-        command("component.addProperty", id=ids["Primary action"], name="Label", type="text", layer=children["Primary action"][0]["id"]),
-        command("component.addProperty", id=ids["Metric card"], name="Amount", type="text", layer=children["Metric card"][0]["id"]),
-        command("component.addProperty", id=ids["Metric card"], name="Show caption", type="boolean", layer=children["Metric card"][2]["id"]),
-        command("image.place", target=cover_id, data=landscape(), mode="fit"),
-        command("instance.create", component=ids["Primary action"], parent=dashboard_id),
-        command("instance.create", component=ids["Primary action"], parent=login_id),
-        command("instance.create", component=ids["Metric card"], parent=summary_id),
-        command("instance.create", component=ids["Metric card"], parent=summary_id),
-        command("instance.create", component=ids["Email field"], parent=login_id),
-        command("instance.create", component=ids["Password field"], parent=login_id),
-        command("instance.create", component=ids["Remember me"], parent=login_id),
-        command("instance.create", component=ids["Notifications switch"], parent=grid_id),
-        command("instance.create", component=ids["Theme picker"], parent=grid_id),
-    ], themed, query)
-    action, sign_in, metric_one, metric_two, email, password, remember, switch, picker = (r["id"] for r in results[-9:])
-    run(cli, work, [
-        command("instance.setProperties", ids=[action], properties={"Label":"Open report"}),
-        command("instance.setProperties", ids=[sign_in], properties={"Label":"Sign in"}),
-        command("instance.setProperties", ids=[metric_one], properties={"Amount":"42"}),
-        command("instance.setProperties", ids=[metric_two], properties={"Amount":"108", "Show caption":False}),
-        command("node.reorder", id=sign_in, index=4),
-        command("node.set", ids=[email, password], props={"sizingH":"fill"}),
-        command("node.set", ids=[switch], props={"gridColumn":1,"gridRow":0}),
-        command("node.set", ids=[picker], props={"gridColumn":1,"gridRow":1}),
-    ], output, themed)
+    return [nav_action, card, *catalog, tabs]
+
+
+class FixtureBuilder:
+    def __init__(self, cli, work):
+        self.cli = cli
+        self.work = work
+
+    def run(self, steps, output, source=None):
+        script = self.work / "commands.json"
+        script.write_text(json.dumps(steps))
+        args = [self.cli, "run", "--no-system-fonts", str(script), "--out", str(output)]
+        if source is not None:
+            args += ["--in", str(source)]
+        result = subprocess.run(args, capture_output=True, text=True, check=True)
+        return [json.loads(line)["result"] for line in result.stdout.splitlines()]
+
+
+    def add_screens(self):
+        source = self.work / "base.figcraft"
+        self.run([command("file.rename", name="Operations workspace"),
+                        command("page.rename", name="Application"),
+                        *[command("node.create", **v) for v in screen_layers()],
+                        command("page.add", name="Library")], source)
+        return source
+
+    def add_library(self, source):
+        layers = library_layers()
+        names = [node["name"] for node in layers]
+        library = self.work / "library.figcraft"
+        # Arrange originals in a library grid so designers can inspect them.
+        results = self.run([command("node.create", **v, x=(index % 4) * 270, y=(index // 4) * 146)
+                                 for index, v in enumerate(layers)], library, source)
+        ids = {name: row["id"] for name, row in zip(names, results)}
+        children = {name: row.get("children", []) for name, row in zip(names, results)}
+        return library, ids, children
+
+    def find_layers(self, library):
+        steps = [
+            command("page.select", index=0),
+            command("node.find", name="Dashboard"),
+            command("node.find", name="Settings", type="frame"),
+            command("node.find", name="Login"),
+            command("node.find", name="Summary"),
+            command("node.find", name="Preferences"),
+            command("node.find", name="Cover"),
+        ]
+        query = self.work / "query.figcraft"
+        _, *found = self.run( steps, query, library)
+        return query, [row["ids"][0] for row in found]
+
+    def add_instances(self, library_data, design_data):
+        _, ids, children = library_data
+        query, (dashboard_id, _, login_id, summary_id, grid_id, cover_id) = design_data
+        themed = self.work / "themed.figcraft"
+        results = self.run([
+            command("variable.createCollection", name="Palette", modes=["Light", "Dark"]),
+            command("variable.create", collection="Palette", name="surface", type="color", values={"Light":"#F4FAFB","Dark":"#22323E"}),
+            command("variable.create", collection="Palette", name="screen-background", type="color", value={"alias":"surface"}),
+            command("variable.bind", ids=[dashboard_id, login_id], field="fill", variable="screen-background"),
+            command("variable.createCollection", name="Sizing", modes=["Default"]),
+            command("variable.create", collection="Sizing", name="screen-padding", type="number", value=24),
+            command("variable.bind", ids=[dashboard_id], field="paddingTop", variable="screen-padding"),
+            command("component.addProperty", id=ids["Primary action"], name="Label", type="text", layer=children["Primary action"][0]["id"]),
+            command("component.addProperty", id=ids["Metric card"], name="Amount", type="text", layer=children["Metric card"][0]["id"]),
+            command("component.addProperty", id=ids["Metric card"], name="Show caption", type="boolean", layer=children["Metric card"][2]["id"]),
+            command("image.place", target=cover_id, data=landscape(), mode="fit"),
+            command("instance.create", component=ids["Primary action"], parent=dashboard_id),
+            command("instance.create", component=ids["Primary action"], parent=login_id),
+            command("instance.create", component=ids["Metric card"], parent=summary_id),
+            command("instance.create", component=ids["Metric card"], parent=summary_id),
+            command("instance.create", component=ids["Email field"], parent=login_id),
+            command("instance.create", component=ids["Password field"], parent=login_id),
+            command("instance.create", component=ids["Remember me"], parent=login_id),
+            command("instance.create", component=ids["Notifications switch"], parent=grid_id),
+            command("instance.create", component=ids["Theme picker"], parent=grid_id),
+        ], themed, query)
+        return themed, grid_id, results[-9:]
+
+    def finish(self, output, instance_data):
+        themed, grid_id, results = instance_data
+        action, sign_in, metric_one, metric_two, email, password, remember, switch, picker = (r["id"] for r in results[-9:])
+        self.run([
+            command("instance.setProperties", ids=[action], properties={"Label":"Open report"}),
+            command("instance.setProperties", ids=[sign_in], properties={"Label":"Sign in"}),
+            command("instance.setProperties", ids=[metric_one], properties={"Amount":"42"}),
+            command("instance.setProperties", ids=[metric_two], properties={"Amount":"108", "Show caption":False}),
+            command("node.reorder", id=sign_in, index=4),
+            command("node.set", ids=[email, password], props={"sizingH":"fill"}),
+            command("node.set", ids=[switch], props={"gridColumn":1,"gridRow":0}),
+            command("node.set", ids=[picker], props={"gridColumn":1,"gridRow":1}),
+        ], output, themed)
+
+
+    def build(self, output):
+        library = self.add_library(self.add_screens())
+        layers = self.find_layers(library[0])
+        self.finish(output, self.add_instances(library, layers))
 
 
 if __name__ == "__main__":
@@ -196,6 +233,6 @@ if __name__ == "__main__":
         parser.error("output already exists")
     with tempfile.TemporaryDirectory() as temp:
         try:
-            build(options.figcraft_cli, Path(temp), options.output.resolve())
+            FixtureBuilder(options.figcraft_cli, Path(temp)).build(options.output.resolve())
         except subprocess.CalledProcessError as error:
             raise SystemExit(error.stderr + error.stdout)

@@ -303,13 +303,8 @@ fn generated_action(before: Option<&[u8]>, desired: &[u8], previous: Option<&Rec
 fn unified(path: &str, before: Option<&[u8]>, after: Option<&[u8]>) -> String {
     let old = before.unwrap_or_default();
     let new = after.unwrap_or_default();
-    if old.len().max(new.len()) <= 256 * 1024
-        && (path.ends_with(".slint")
-            || path.ends_with(".json")
-            || path.ends_with(".rs")
-            || path.ends_with(".toml"))
-        && let Ok(old) = std::str::from_utf8(old)
-        && let Ok(new) = std::str::from_utf8(new)
+    if can_diff(path, old.len().max(new.len()))
+        && let (Ok(old), Ok(new)) = (std::str::from_utf8(old), std::str::from_utf8(new))
     {
         let prior = if before.is_none() {
             "/dev/null".into()
@@ -329,28 +324,41 @@ fn unified(path: &str, before: Option<&[u8]>, after: Option<&[u8]>) -> String {
     format!("{path}: {} → {} bytes", old.len(), new.len())
 }
 
+fn can_diff(path: &str, size: usize) -> bool {
+    let extension = Path::new(path)
+        .extension()
+        .and_then(|suffix| suffix.to_str());
+    size <= 256 * 1024 && matches!(extension, Some("slint" | "json" | "rs" | "toml"))
+}
+
 fn managed(path: &str) -> bool {
     if path == "ui/app.slint" {
         return true;
     }
     if let Some(name) = path.strip_prefix("assets/") {
-        let Some((hash, ext)) = name.rsplit_once('.') else {
-            return false;
-        };
-        return hash.len() == 64
-            && hash.bytes().all(|b| b.is_ascii_hexdigit())
-            && matches!(ext, "svg" | "png" | "jpg" | "webp" | "ttf" | "otf");
+        return content_addressed_asset(name);
     }
     ["components", "screens", "themes"].iter().any(|prefix| {
         path.strip_prefix(&format!("ui/generated/{prefix}/"))
             .and_then(|name| name.strip_suffix(".slint"))
-            .is_some_and(|stem| {
-                !stem.is_empty()
-                    && stem
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            })
+            .is_some_and(valid_stem)
     })
+}
+
+fn content_addressed_asset(name: &str) -> bool {
+    let Some((hash, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    let format = matches!(ext, "svg" | "png" | "jpg" | "webp" | "ttf" | "otf");
+    let hash_bytes = hash.bytes().all(|b| b.is_ascii_hexdigit());
+    format && hash.len() == 64 && hash_bytes
+}
+
+fn valid_stem(stem: &str) -> bool {
+    !stem.is_empty()
+        && stem
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 pub fn safe_target(root: &Path, relative: &str) -> Result<PathBuf> {

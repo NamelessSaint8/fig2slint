@@ -331,7 +331,7 @@ impl Generator<'_> {
             .map_or("Rectangle", |(_, sym)| sym.name.as_str());
         let prefix = visible.map_or(String::new(), |value| format!("if {value}: "));
         out.line(depth, format!("{prefix}{element_type} {{"));
-        layout::place(self, node, placement, out, depth + 1, &scope);
+        layout::Writer::new(self, out, depth + 1, &scope).place(node, placement);
         if let Some((id, sym)) = reused {
             out.import(format!("../components/{}.slint", sym.stem), &sym.name);
             let suffix = string(&format!("/{}", node.id));
@@ -419,7 +419,7 @@ impl Generator<'_> {
             out.line(depth, "transform-origin-y: 0px;");
         }
         if native {
-            controls::emit(self, node, out, depth, scope, definition);
+            controls::Writer::new(self, out, depth, scope).emit(node, definition);
             return;
         }
 
@@ -430,10 +430,10 @@ impl Generator<'_> {
         if let Some(key) = &node.vector {
             self.vector(node, key, out, depth, scope);
         } else {
-            layout::children(self, node, out, depth, scope);
+            layout::Writer::new(self, out, depth, scope).children(node);
         }
         if mapping.is_some() {
-            controls::emit(self, node, out, depth, scope, definition);
+            controls::Writer::new(self, out, depth, scope).emit(node, definition);
         }
     }
 

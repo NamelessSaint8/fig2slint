@@ -63,15 +63,7 @@ fn raster(asset: &Asset, expected: ImageFormat) -> Result<()> {
         "image format does not match the bytes"
     );
     let (width, height) = reader.into_dimensions()?;
-    ensure!(
-        width > 0
-            && height > 0
-            && width <= 8192
-            && height <= 8192
-            && u64::from(width) * u64::from(height) <= 16_777_216,
-        "image exceeds the pixel limit"
-    );
-    Ok(())
+    verify_dimensions(f64::from(width), f64::from(height))
 }
 
 fn svg(bytes: &[u8]) -> Result<Document<'_>> {
@@ -81,85 +73,104 @@ fn svg(bytes: &[u8]) -> Result<Document<'_>> {
         ..ParsingOptions::default()
     };
     let doc = Document::parse_with_options(std::str::from_utf8(bytes)?, options)?;
-    let root = doc.root_element();
+    verify_viewport(doc.root_element())?;
+    for node in doc.descendants().filter(Node::is_element) {
+        verify_svg_element(node)?;
+    }
+    Ok(doc)
+}
+
+fn verify_viewport(root: Node<'_, '_>) -> Result<()> {
     ensure!(
         root.tag_name().name() == "svg",
         "asset does not contain an SVG root"
     );
-    let bounds = view_box(root).context("SVG requires a bounded viewBox")?;
-    ensure!(
-        bounds[2] <= 8192.0 && bounds[3] <= 8192.0 && bounds[2] * bounds[3] <= 16_777_216.0,
-        "SVG exceeds the pixel limit"
-    );
+    let [_, _, width, height] = view_box(root).context("SVG requires a bounded viewBox")?;
+    verify_dimensions(width, height).context("SVG exceeds the pixel limit")?;
     for key in ["width", "height"] {
         if let Some(value) = root.attribute(key) {
-            ensure!(
-                value
-                    .trim_end_matches("px")
-                    .parse::<f64>()
-                    .is_ok_and(|n| n > 0.0 && n <= 8192.0),
-                "invalid SVG size"
-            );
+            let size: f64 = value
+                .trim_end_matches("px")
+                .parse()
+                .context("invalid SVG size")?;
+            ensure!(valid_edge(size), "invalid SVG size");
         }
     }
-    for node in doc.descendants().filter(Node::is_element) {
-        ensure!(
-            node.ancestors().take(65).count() < 65,
-            "SVG nesting is too deep"
-        );
-        let tag = node.tag_name();
-        ensure!(
-            tag.namespace()
-                .is_none_or(|v| v == "http://www.w3.org/2000/svg"),
-            "unsupported SVG namespace"
-        );
-        ensure!(
-            matches!(
-                tag.name(),
-                "svg"
-                    | "g"
-                    | "path"
-                    | "rect"
-                    | "circle"
-                    | "ellipse"
-                    | "line"
-                    | "polyline"
-                    | "polygon"
-                    | "defs"
-                    | "linearGradient"
-                    | "radialGradient"
-                    | "stop"
-                    | "clipPath"
-                    | "mask"
-                    | "symbol"
-                    | "use"
-                    | "title"
-                    | "desc"
-            ),
-            "unsupported SVG element {}",
-            tag.name()
-        );
-        for attr in node.attributes() {
-            let name = attr.name();
-            let v = attr.value().trim();
-            ensure!(
-                !name.starts_with("on") && name != "style" && name != "base",
-                "unsupported SVG attribute {name}"
-            );
-            if name == "href" {
-                ensure!(fragment(v), "SVG references must name local IDs");
-            }
-            if v.to_ascii_lowercase().contains("url(") {
-                ensure!(
-                    v.strip_prefix("url(")
-                        .and_then(|v| v.strip_suffix(')'))
-                        .is_some_and(fragment),
-                    "SVG paint references must name local IDs"
-                );
-            }
-        }
+    Ok(())
+}
+
+fn verify_dimensions(width: f64, height: f64) -> Result<()> {
+    ensure!(
+        valid_edge(width) && valid_edge(height) && width * height <= 16_777_216.0,
+        "image exceeds the pixel limit"
+    );
+    Ok(())
+}
+
+fn valid_edge(size: f64) -> bool {
+    size > 0.0 && size <= 8192.0
+}
+
+fn verify_svg_element(node: Node<'_, '_>) -> Result<()> {
+    ensure!(
+        node.ancestors().take(65).count() < 65,
+        "SVG nesting is too deep"
+    );
+    let tag = node.tag_name();
+    ensure!(
+        tag.namespace()
+            .is_none_or(|ns| ns == "http://www.w3.org/2000/svg"),
+        "unsupported SVG namespace"
+    );
+    ensure!(
+        SVG_TAGS.contains(&tag.name()),
+        "unsupported SVG element {}",
+        tag.name()
+    );
+    for attr in node.attributes() {
+        verify_svg_attr(attr.name(), attr.value().trim())?;
     }
-    Ok(doc)
+    Ok(())
+}
+
+const SVG_TAGS: &[&str] = &[
+    "svg",
+    "g",
+    "path",
+    "rect",
+    "circle",
+    "ellipse",
+    "line",
+    "polyline",
+    "polygon",
+    "defs",
+    "linearGradient",
+    "radialGradient",
+    "stop",
+    "clipPath",
+    "mask",
+    "symbol",
+    "use",
+    "title",
+    "desc",
+];
+
+fn verify_svg_attr(name: &str, value: &str) -> Result<()> {
+    ensure!(
+        !name.starts_with("on") && !matches!(name, "style" | "base"),
+        "unsupported SVG attribute {name}"
+    );
+    if name == "href" {
+        ensure!(fragment(value), "SVG references must name local IDs");
+    }
+    if value.to_ascii_lowercase().contains("url(") {
+        let target = value.strip_prefix("url(").and_then(|v| v.strip_suffix(')'));
+        ensure!(
+            target.is_some_and(fragment),
+            "SVG paint references must name local IDs"
+        );
+    }
+    Ok(())
 }
 
 fn fragment(s: &str) -> bool {
