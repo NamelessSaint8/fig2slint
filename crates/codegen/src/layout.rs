@@ -95,7 +95,7 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
             let (_, extent) = axis.dimensions(parent.bounds);
             let length_px = self
                 .generator
-                .length(node, size, length, self.scope, self.out);
+                .length(node, (size, length), self.scope, self.out);
             let (x, w) = fixed_axis(
                 node.anchors[axis.index()],
                 size,
@@ -118,7 +118,7 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
             let (_, length) = axis.dimensions(node.bounds);
             let length_px = self
                 .generator
-                .length(node, size, length, self.scope, self.out);
+                .length(node, (size, length), self.scope, self.out);
             match sizing {
                 Size::Fixed => self.out.line(
                     self.depth,
@@ -155,7 +155,7 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
         if let Some(value) = node.min[index] {
             let minimum = self
                 .generator
-                .length(node, min, value, self.scope, self.out);
+                .length(node, (min, value), self.scope, self.out);
             self.out
                 .line(self.depth, format!("min-{}: {minimum};", axis.size()));
         }
@@ -163,7 +163,7 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
             let value = value.max(node.min[index].unwrap_or_default());
             let maximum = self
                 .generator
-                .length(node, max, value, self.scope, self.out);
+                .length(node, (max, value), self.scope, self.out);
             self.out
                 .line(self.depth, format!("max-{}: {maximum};", axis.size()));
         }
@@ -215,8 +215,8 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
                 cell,
                 cross,
             };
-            self.generator
-                .element(child, self.out, self.depth + 1, placement, self.scope);
+            render::Writer::new(self.generator, self.out, self.depth + 1, self.scope)
+                .element(child, placement);
         }
         self.out.line(self.depth, "}");
     }
@@ -224,7 +224,7 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
     fn layout_rules(&mut self, node: &Node, layout: &Layout, cross: bool) {
         let gap = self
             .generator
-            .length(node, "gap", layout.gap, self.scope, self.out);
+            .length(node, ("gap", layout.gap), self.scope, self.out);
         let spacing = if cross {
             let main_axis = usize::from(matches!(layout.flow, Flow::Vertical));
             let fill = node
@@ -239,7 +239,7 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
         } else {
             let row_gap =
                 self.generator
-                    .length(node, "crossGap", layout.cross_gap, self.scope, self.out);
+                    .length(node, ("crossGap", layout.cross_gap), self.scope, self.out);
             format!("spacing-horizontal: {gap}; spacing-vertical: {row_gap};")
         };
         self.out.line(self.depth + 1, spacing);
@@ -254,7 +254,7 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
         {
             let amount = self
                 .generator
-                .length(node, key, value, self.scope, self.out);
+                .length(node, (key, value), self.scope, self.out);
             self.out
                 .line(self.depth + 1, format!("padding-{side}: {amount};"));
         }
@@ -264,13 +264,8 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
         for id in &node.children {
             let child = &self.generator.design.nodes[id];
             if child.absolute || node.layout.is_none() {
-                self.generator.element(
-                    child,
-                    self.out,
-                    self.depth,
-                    Placement::Fixed(node),
-                    self.scope,
-                );
+                render::Writer::new(self.generator, self.out, self.depth, self.scope)
+                    .element(child, Placement::Fixed(node));
             }
         }
     }

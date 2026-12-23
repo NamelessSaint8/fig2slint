@@ -194,8 +194,8 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
         for child in tabs {
             self.out
                 .line(depth, format!("Tab {{ title: {};", string(&child.name)));
-            self.generator
-                .element(child, self.out, depth + 1, Placement::Root, self.scope);
+            render::Writer::new(self.generator, self.out, depth + 1, self.scope)
+                .element(child, Placement::Root);
             self.out.line(depth, "}");
         }
     }

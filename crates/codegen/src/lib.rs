@@ -1,6 +1,7 @@
 //! Deterministic, target-language-aware Slint source generation.
 mod controls;
 mod layout;
+mod render;
 mod theme;
 
 use anyhow::{Result, ensure};
@@ -237,7 +238,7 @@ impl Generator<'_> {
         };
         for (key, value) in &node.properties {
             let ty = value_type(value).unwrap_or(ValueType::String);
-            let value = self.expression(value, id, &mut out);
+            let value = self.expression(value, id);
             out.line(
                 1,
                 format!(
@@ -248,30 +249,15 @@ impl Generator<'_> {
             );
         }
         if node.kind == Kind::Instance && node.component.is_some() {
-            self.element(node, &mut out, 1, Placement::Root, &scope);
+            render::Writer::new(self, &mut out, 1, &scope).element(node, Placement::Root);
         } else {
-            self.content(node, &mut out, 1, &scope, true);
+            render::Writer::new(self, &mut out, 1, &scope).layer(node, true);
         }
         out.line(0, "}");
         let dir = if screen { "screens" } else { "components" };
         let path = format!("ui/generated/{dir}/{}.slint", symbol.stem);
         if screen {
-            let preview = format!("{name}Preview");
-            out.line(0, "");
-            out.line(0, format!("export component {preview} inherits Window {{"));
-            out.line(1, format!("title: {};", string(&node.name)));
-            out.line(
-                1,
-                format!("preferred-width: {};", px(node.bounds.width.max(1.0))),
-            );
-            out.line(
-                1,
-                format!("preferred-height: {};", px(node.bounds.height.max(1.0))),
-            );
-            out.line(1, "min-width: 1px;");
-            out.line(1, "min-height: 1px;");
-            out.line(1, format!("{name} {{ width: 100%; height: 100%; }}"));
-            out.line(0, "}");
+            let preview = preview_window(&mut out, node, &name);
             self.screens.push(Screen {
                 id: id.into(),
                 source: node.source.clone(),
@@ -303,232 +289,6 @@ impl Generator<'_> {
         modes
     }
 
-    fn element(
-        &mut self,
-        node: &Node,
-        out: &mut Source,
-        depth: usize,
-        placement: Placement<'_>,
-        scope: &RenderScope<'_>,
-    ) {
-        let mut scope = scope.clone();
-        scope.modes.extend(node.modes.clone());
-        let visible = node
-            .visible_property
-            .as_ref()
-            .filter(|key| scope.properties.contains_key(*key))
-            .map(|key| format!("root.{}", property(key)))
-            .or_else(|| self.binding(node, "visible", ValueType::Bool, &scope, out));
-        if !node.visible && visible.is_none() {
-            return;
-        }
-        let reused = node
-            .component
-            .as_ref()
-            .map(|id| (id, self.symbols[id].clone()));
-        let element_type = reused
-            .as_ref()
-            .map_or("Rectangle", |(_, sym)| sym.name.as_str());
-        let prefix = visible.map_or(String::new(), |value| format!("if {value}: "));
-        out.line(depth, format!("{prefix}{element_type} {{"));
-        layout::Writer::new(self, out, depth + 1, &scope).place(node, placement);
-        if let Some((id, sym)) = reused {
-            out.import(format!("../components/{}.slint", sym.stem), &sym.name);
-            let suffix = string(&format!("/{}", node.id));
-            out.line(
-                depth + 1,
-                format!("source-layer-id: root.source-layer-id + {suffix};"),
-            );
-            for (key, value) in &node.overrides {
-                if self.design.nodes[id]
-                    .properties
-                    .get(key)
-                    .and_then(value_type)
-                    != value_type(value)
-                {
-                    continue;
-                }
-                let value = self.expression(value, &node.id, out);
-                out.line(depth + 1, format!("{}: {value};", property(key)));
-            }
-            out.line(depth + 1, "activated(layer) => { root.activated(layer); }");
-            out.line(
-                depth + 1,
-                "edited(layer, value) => { root.edited(layer, value); }",
-            );
-        } else {
-            self.content(node, out, depth + 1, &scope, false);
-        }
-        out.line(depth, "}");
-    }
-
-    fn content(
-        &mut self,
-        node: &Node,
-        out: &mut Source,
-        depth: usize,
-        scope: &RenderScope<'_>,
-        definition: bool,
-    ) {
-        let mapping = node.mapping.as_ref();
-        let native = mapping.is_some_and(controls::native);
-        if !native {
-            let painted = !matches!(node.kind, Kind::Text | Kind::Vector);
-            if painted
-                && let Some(fill) = self.paint(node, "fill", node.fill.as_deref(), scope, out)
-            {
-                out.line(depth, format!("background: {fill};"));
-            }
-            if painted
-                && let Some(stroke) = self.paint(node, "stroke", node.stroke.as_deref(), scope, out)
-            {
-                out.line(depth, format!("border-color: {stroke};"));
-                let width = self.length(node, "strokeWeight", node.stroke_width, scope, out);
-                out.line(depth, format!("border-width: {width};"));
-            }
-            if node.kind == Kind::Ellipse {
-                out.line(depth, "border-radius: max(self.width, self.height);");
-            } else if node.radius.iter().all(|value| *value == node.radius[0]) {
-                let radius = self.length(node, "cornerRadius", node.radius[0], scope, out);
-                if node.radius[0] > 0.0 || node.bindings.contains_key("cornerRadius") {
-                    out.line(depth, format!("border-radius: {radius};"));
-                }
-            } else {
-                for (corner, radius) in ["top-left", "top-right", "bottom-right", "bottom-left"]
-                    .into_iter()
-                    .zip(node.radius)
-                {
-                    out.line(depth, format!("border-{corner}-radius: {};", px(radius)));
-                }
-            }
-            if node.clip || (node.image.is_some() && node.radius.iter().any(|v| *v > 0.0)) {
-                out.line(depth, "clip: true;");
-            }
-        }
-        if let Some(opacity) = self.binding(node, "opacity", ValueType::Number, scope, out) {
-            out.line(depth, format!("opacity: clamp({opacity} / 100, 0, 1);"));
-        } else if node.opacity != 1.0 {
-            out.line(depth, format!("opacity: {};", number(node.opacity)));
-        }
-        if !definition && node.rotation != 0.0 && node.kind != Kind::Vector {
-            out.line(
-                depth,
-                format!("transform-rotation: {}deg;", number(-node.rotation)),
-            );
-            out.line(depth, "transform-origin-x: 0px;");
-            out.line(depth, "transform-origin-y: 0px;");
-        }
-        if native {
-            controls::Writer::new(self, out, depth, scope).emit(node, definition);
-            return;
-        }
-
-        if let Some(text) = &node.text {
-            self.text(node, text, out, depth, scope);
-        }
-        self.raster_image(node, out, depth, scope);
-        if let Some(key) = &node.vector {
-            self.vector(node, key, out, depth, scope);
-        } else {
-            layout::Writer::new(self, out, depth, scope).children(node);
-        }
-        if mapping.is_some() {
-            controls::Writer::new(self, out, depth, scope).emit(node, definition);
-        }
-    }
-
-    fn raster_image(
-        &mut self,
-        node: &Node,
-        out: &mut Source,
-        depth: usize,
-        scope: &RenderScope<'_>,
-    ) {
-        if let Some(image) = node.image.as_ref().filter(|_| self.assets.raster) {
-            let bound = node
-                .image_property
-                .as_ref()
-                .filter(|key| scope.properties.contains_key(*key))
-                .map(|key| format!("root.{}", property(key)));
-            let source = bound.unwrap_or_else(|| self.image(&image.key, &node.id, out));
-            let fit = match image.fit {
-                ImageFit::Contain => "contain",
-                ImageFit::Cover => "cover",
-                ImageFit::Fill => "fill",
-            };
-            out.line(
-                depth,
-                format!(
-                    "Image {{ width: 100%; height: 100%; image-fit: {fit}; source: {source}; }}"
-                ),
-            );
-        }
-    }
-
-    fn text(
-        &mut self,
-        node: &Node,
-        text: &Text,
-        out: &mut Source,
-        depth: usize,
-        scope: &RenderScope<'_>,
-    ) {
-        let value = node
-            .text_property
-            .as_ref()
-            .filter(|key| scope.properties.contains_key(*key))
-            .map(|key| format!("root.{}", property(key)))
-            .or_else(|| self.binding(node, "characters", ValueType::String, scope, out))
-            .unwrap_or_else(|| string(&text.value));
-        let color = self
-            .paint(node, "fill", node.fill.as_deref(), scope, out)
-            .unwrap_or_else(|| "#000000".into());
-        let size = self.length(node, "fontSize", text.size, scope, out);
-        let weight = self
-            .binding(node, "fontWeight", ValueType::Number, scope, out)
-            .unwrap_or_else(|| text.weight.to_string());
-        let spacing = self.length(node, "letterSpacing", text.letter_spacing, scope, out);
-        let family = self
-            .binding(node, "fontFamily", ValueType::String, scope, out)
-            .unwrap_or_else(|| string(&text.family));
-        out.line(depth, format!("label-{} := Text {{", short_hash(&node.id)));
-        out.line(depth + 1, "width: 100%; height: 100%;");
-        out.line(
-            depth + 1,
-            format!("text: {value}; color: {color}; font-size: {size}; font-weight: {weight};"),
-        );
-        out.line(depth + 1, format!("font-family: {family};"));
-        if text.italic {
-            out.line(depth + 1, "font-italic: true;");
-        }
-        if spacing != "0px" {
-            out.line(depth + 1, format!("letter-spacing: {spacing};"));
-        }
-        let h = match text.align {
-            Align::End => "right",
-            Align::Center => "center",
-            _ => "left",
-        };
-        let v = match text.vertical {
-            Align::End => "bottom",
-            Align::Center => "center",
-            _ => "top",
-        };
-        if h != "left" {
-            out.line(depth + 1, format!("horizontal-alignment: {h};"));
-        }
-        if v != "top" {
-            out.line(depth + 1, format!("vertical-alignment: {v};"));
-        }
-        if text.wrap {
-            out.line(depth + 1, "wrap: word-wrap;");
-        }
-        if text.elide {
-            out.line(depth + 1, "overflow: elide;");
-        }
-        out.line(depth, "}");
-    }
-
     fn resource(&mut self, key: &str, node: &str) -> Option<&Resource> {
         if !self.resources.contains_key(key) {
             let result = self
@@ -553,7 +313,7 @@ impl Generator<'_> {
         self.resources[key].as_ref()
     }
 
-    fn image(&mut self, key: &str, node: &str, _out: &mut Source) -> String {
+    fn image(&mut self, key: &str, node: &str) -> String {
         if !self.assets.raster {
             return "@image-url(\"\")".into();
         }
@@ -565,54 +325,10 @@ impl Generator<'_> {
         }
     }
 
-    fn vector(
-        &mut self,
-        node: &Node,
-        key: &str,
-        out: &mut Source,
-        depth: usize,
-        scope: &RenderScope<'_>,
-    ) {
-        let token = self.binding(node, "fill", ValueType::Color, scope, out);
-        match self.resource(key, &node.id) {
-            Some(Resource::File(path)) => {
-                out.line(depth, format!("Image {{ width: 100%; height: 100%; image-fit: fill; source: @image-url({}); }}",
-                    string(&format!("../../../{path}"))));
-                if token.is_some() {
-                    self.warn(
-                        "vector-token",
-                        Some(&node.id),
-                        "The SVG fallback contains a fixed color",
-                    );
-                }
-            }
-            Some(Resource::Path {
-                commands,
-                fill,
-                view,
-            }) => {
-                let fill = token.as_deref().unwrap_or(fill);
-                out.line(depth, "Path {");
-                out.line(
-                    depth + 1,
-                    format!("commands: {}; fill: {fill};", string(commands)),
-                );
-                for (key, n) in ["x", "y", "width", "height"].into_iter().zip(*view) {
-                    if n != 0.0 {
-                        out.line(depth + 1, format!("viewbox-{key}: {};", number(n)));
-                    }
-                }
-                out.line(depth, "}");
-            }
-            None => {}
-        }
-    }
-
     fn binding(
         &mut self,
         node: &Node,
-        key: &str,
-        ty: ValueType,
+        (key, ty): (&str, ValueType),
         scope: &RenderScope<'_>,
         out: &mut Source,
     ) -> Option<String> {
@@ -649,30 +365,17 @@ impl Generator<'_> {
     fn length(
         &mut self,
         node: &Node,
-        key: &str,
-        value: f64,
+        (key, value): (&str, f64),
         scope: &RenderScope<'_>,
         out: &mut Source,
     ) -> String {
-        self.binding(node, key, ValueType::Number, scope, out)
+        self.binding(node, (key, ValueType::Number), scope, out)
             .map_or_else(|| px(value), |v| format!("{v} * 1px"))
     }
 
-    fn paint(
-        &mut self,
-        node: &Node,
-        key: &str,
-        value: Option<&str>,
-        scope: &RenderScope<'_>,
-        out: &mut Source,
-    ) -> Option<String> {
-        self.binding(node, key, ValueType::Color, scope, out)
-            .or_else(|| value.and_then(color))
-    }
-
-    fn expression(&mut self, value: &Value, node: &str, out: &mut Source) -> String {
+    fn expression(&mut self, value: &Value, node: &str) -> String {
         match value {
-            Value::Image(id) => self.image(id, node, out),
+            Value::Image(id) => self.image(id, node),
             _ => literal(value).unwrap_or_else(|| string("")),
         }
     }
@@ -748,10 +451,38 @@ impl Generator<'_> {
     }
 }
 
+fn preview_window(out: &mut Source, node: &Node, name: &str) -> String {
+    let preview = format!("{name}Preview");
+    out.line(0, "");
+    out.line(0, format!("export component {preview} inherits Window {{"));
+    out.line(1, format!("title: {};", string(&node.name)));
+    out.line(
+        1,
+        format!("preferred-width: {};", px(node.bounds.width.max(1.0))),
+    );
+    out.line(
+        1,
+        format!("preferred-height: {};", px(node.bounds.height.max(1.0))),
+    );
+    out.line(1, "min-width: 1px;");
+    out.line(1, "min-height: 1px;");
+    out.line(1, format!("{name} {{ width: 100%; height: 100%; }}"));
+    out.line(0, "}");
+    preview
+}
+
 #[derive(Clone)]
 struct RenderScope<'a> {
     properties: &'a BTreeMap<String, Value>,
     modes: BTreeMap<Id, Id>,
+}
+
+impl RenderScope<'_> {
+    fn property_reference(&self, key: &Option<String>) -> Option<String> {
+        key.as_ref()
+            .filter(|key| self.properties.contains_key(*key))
+            .map(|key| format!("root.{}", property(key)))
+    }
 }
 
 #[derive(Clone, Copy)]

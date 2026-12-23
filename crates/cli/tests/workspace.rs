@@ -40,7 +40,7 @@ fn cli() -> Option<PathBuf> {
     }
 }
 
-fn run(cli: &Path, operation: &str, input: &Path, root: &Path, flags: &[&str]) -> Output {
+fn run(cli: &Path, input: &Path, root: &Path, (operation, flags): (&str, &[&str])) -> Output {
     Command::new(env!("CARGO_BIN_EXE_fig2slint"))
         .arg("--json")
         .arg("--figcraft-cli")
@@ -74,40 +74,22 @@ fn complete_project_compiles_reuses_components_and_syncs_without_touching_rust()
     let root = temp.path().join("project");
     let fixture = fixture();
     let first = decode(
-        &run(&cli, "export", &fixture, &root, &["--generate-project"]),
+        &run(&cli, &fixture, &root, ("export", &["--generate-project"])),
         0,
     );
     assert_eq!(first["screens"].as_array().unwrap().len(), 3);
     assert_eq!(first["validation"]["valid"], true);
     let manifest = root.join("fig2slint.lock.json");
     let original_manifest = fs::read(&manifest).unwrap();
-    let dashboard = first["screens"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["label"] == "Dashboard")
-        .unwrap();
+    let dashboard = dashboard(&first);
     let dashboard_file = root.join(dashboard["file"].as_str().unwrap());
     let generated = fs::read_to_string(&dashboard_file).unwrap();
-    assert_eq!(generated.matches("UiMetricCard").count(), 3);
-    for syntax in [
-        "HorizontalLayout",
-        "VerticalLayout",
-        "cross-axis-self-alignment",
-        "DesignTokens",
-        "Path {",
-        "@image-url",
-        ": \"108\"",
-        ": false;",
-    ] {
-        assert!(generated.contains(syntax), "missing {syntax:?}");
-    }
-    assert_eq!(fs::read_dir(root.join("assets")).unwrap().count(), 1);
+    assert_dashboard(&root, &generated);
     let rust = root.join("src/main.rs");
     let handwritten = b"fn main() { println!(\"handwritten\"); }\n";
     fs::write(&rust, handwritten).unwrap();
     let second = decode(
-        &run(&cli, "sync", &fixture, &root, &["--generate-project"]),
+        &run(&cli, &fixture, &root, ("sync", &["--generate-project"])),
         0,
     );
     assert!(
@@ -122,27 +104,12 @@ fn complete_project_compiles_reuses_components_and_syncs_without_touching_rust()
     );
     assert_eq!(fs::read(&manifest).unwrap(), original_manifest);
 
-    let script = temp.path().join("modify.json");
-    fs::write(&script, json!([{
+    let commands = json!([{
         "command":"node.set","params":{"ids":[2],"props":{"name":"Renamed dashboard","paddingLeft":32}}
-    }]).to_string()).unwrap();
-    let edited = temp.path().join("edited.figcraft");
-    let output = Command::new(&cli)
-        .arg("run")
-        .arg(&script)
-        .arg("--in")
-        .arg(&fixture)
-        .arg("--out")
-        .arg(&edited)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    }]);
+    let edited = write_design(&cli, temp.path(), &commands, Some(&fixture));
     let plan = decode(
-        &run(&cli, "sync", &edited, &root, &["--dry-run", "--diff"]),
+        &run(&cli, &edited, &root, ("sync", &["--dry-run", "--diff"])),
         0,
     );
     assert_eq!(plan["applied"], false);
@@ -156,26 +123,72 @@ fn complete_project_compiles_reuses_components_and_syncs_without_touching_rust()
     }));
     assert_eq!(fs::read_to_string(&dashboard_file).unwrap(), generated);
     decode(
-        &run(&cli, "sync", &edited, &root, &["--generate-project"]),
+        &run(&cli, &edited, &root, ("sync", &["--generate-project"])),
         0,
     );
     let new_sources = fs::read_to_string(&dashboard_file).unwrap();
     assert!(new_sources.contains("padding-left: 32px;"));
     assert_eq!(fs::read(&rust).unwrap(), handwritten);
 
-    fs::write(
-        &dashboard_file,
-        format!("{new_sources}\n// handwritten conflict\n"),
-    )
-    .unwrap();
-    let bytes = fs::read(&dashboard_file).unwrap();
-    decode(&run(&cli, "sync", &fixture, &root, &[]), 4);
-    assert_eq!(fs::read(&dashboard_file).unwrap(), bytes);
+    assert_manual_edits_survive(&cli, &root, &edited, &dashboard_file);
+    assert_eq!(fs::read(&rust).unwrap(), handwritten);
+}
+
+fn dashboard(report: &Value) -> &Value {
+    report["screens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["label"] == "Dashboard")
+        .unwrap()
+}
+
+fn assert_dashboard(root: &Path, generated: &str) {
+    assert_eq!(generated.matches("UiMetricCard").count(), 3);
+    for syntax in [
+        "HorizontalLayout",
+        "VerticalLayout",
+        "cross-axis-self-alignment",
+        "DesignTokens",
+        "Path {",
+        "@image-url",
+        ": \"108\"",
+        ": false;",
+    ] {
+        assert!(generated.contains(syntax), "missing {syntax:?}");
+    }
+    assert_eq!(fs::read_dir(root.join("assets")).unwrap().count(), 1);
+}
+
+fn assert_manual_edits_survive(cli: &Path, root: &Path, edited: &Path, dashboard: &Path) {
+    let mut text = fs::read_to_string(dashboard).unwrap();
+    text.push_str("\n// handwritten conflict\n");
+    fs::write(dashboard, &text).unwrap();
+    decode(&run(cli, &fixture(), root, ("sync", &[])), 4);
+    assert_eq!(fs::read_to_string(dashboard).unwrap(), text);
     decode(
-        &run(&cli, "sync", &edited, &root, &["--tokens", "--prune"]),
+        &run(cli, edited, root, ("sync", &["--tokens", "--prune"])),
         4,
     );
-    assert_eq!(fs::read(&rust).unwrap(), handwritten);
+    assert_eq!(fs::read_to_string(dashboard).unwrap(), text);
+}
+
+fn write_design(cli: &Path, directory: &Path, commands: &Value, input: Option<&Path>) -> PathBuf {
+    let script = directory.join("commands.json");
+    let design = directory.join("edited.figcraft");
+    fs::write(&script, commands.to_string()).unwrap();
+    let mut process = Command::new(cli);
+    process.arg("run").arg(&script).arg("--out").arg(&design);
+    if let Some(input) = input {
+        process.arg("--in").arg(input);
+    }
+    let output = process.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    design
 }
 
 struct TestPlatform(Rc<MinimalSoftwareWindow>);
@@ -192,7 +205,7 @@ fn real_slint_window_resizes_activates_a_mapped_button_and_switches_theme() {
     };
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("project");
-    decode(&run(&cli, "export", &fixture(), &root, &[]), 0);
+    decode(&run(&cli, &fixture(), &root, ("export", &[])), 0);
     let mut compiler = Compiler::new();
     compiler.set_style("fluent".into());
     compiler.set_edition((1, 19));
@@ -222,6 +235,25 @@ fn real_slint_window_resizes_activates_a_mapped_button_and_switches_theme() {
     };
     let light = render(880, 600);
     let tokens = fs::read_to_string(root.join("ui/generated/themes/tokens.slint")).unwrap();
+    select_dark_palette(&app, &tokens);
+    let resized = render(704, 480);
+    assert_ne!(
+        light[0], resized[0],
+        "theme alias should change the background"
+    );
+    press(app.window(), LogicalPosition::new(80., 480. - 18.));
+    assert_eq!(
+        actions.borrow().len(),
+        1,
+        "mapped control should emit activation"
+    );
+    assert!(
+        format!("{:?}", actions.borrow()[0]).contains('/'),
+        "activation should include the instance path"
+    );
+}
+
+fn select_dark_palette(app: &slint_interpreter::ComponentInstance, tokens: &str) {
     let enum_line = tokens
         .lines()
         .find(|line| line.starts_with("export enum ModePalette"))
@@ -245,29 +277,17 @@ fn real_slint_window_resizes_activates_a_mapped_button_and_switches_theme() {
         SlintValue::EnumerationValue(enum_type.into(), dark.into()),
     )
     .unwrap();
-    let resized = render(704, 480);
-    assert_ne!(
-        light[0], resized[0],
-        "theme alias should change the background"
-    );
-    let position = LogicalPosition::new(80., 480. - 18.);
-    app.window().dispatch_event(WindowEvent::PointerPressed {
+}
+
+fn press(window: &slint::Window, position: LogicalPosition) {
+    window.dispatch_event(WindowEvent::PointerPressed {
         position,
         button: PointerEventButton::Left,
     });
-    app.window().dispatch_event(WindowEvent::PointerReleased {
+    window.dispatch_event(WindowEvent::PointerReleased {
         position,
         button: PointerEventButton::Left,
     });
-    assert_eq!(
-        actions.borrow().len(),
-        1,
-        "mapped control should emit activation"
-    );
-    assert!(
-        format!("{:?}", actions.borrow()[0]).contains('/'),
-        "activation should include the instance path"
-    );
 }
 
 #[test]
@@ -276,7 +296,10 @@ fn rejects_malformed_snapshot_and_output_symlinks() {
     let source = temp.path().join("broken.json");
     fs::write(&source, b"{\"format\":999}").unwrap();
     let root = temp.path().join("out");
-    let result = decode(&run(Path::new("unused"), "export", &source, &root, &[]), 1);
+    let result = decode(
+        &run(Path::new("unused"), &source, &root, ("export", &[])),
+        1,
+    );
     assert!(result["error"].as_str().unwrap().contains("snapshot"));
     assert!(!root.exists());
     #[cfg(unix)]
@@ -285,7 +308,7 @@ fn rejects_malformed_snapshot_and_output_symlinks() {
         let other = temp.path().join("other");
         fs::create_dir(&other).unwrap();
         std::os::unix::fs::symlink(&other, root.join("ui")).unwrap();
-        let result = decode(&run(&cli, "export", &fixture(), &root, &["--dry-run"]), 1);
+        let result = decode(&run(&cli, &fixture(), &root, ("export", &["--dry-run"])), 1);
         assert!(result["error"].as_str().unwrap().contains("symlink"));
         assert_eq!(fs::read_dir(other).unwrap().count(), 0);
     }
@@ -296,52 +319,10 @@ fn named_variants_nested_instances_and_unbound_image_overrides() {
     let Some(cli) = cli() else {
         return;
     };
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
-    use std::io::Cursor;
-
-    let encode = |color| {
-        let mut bytes = Cursor::new(vec![]);
-        DynamicImage::ImageRgb8(RgbImage::from_pixel(8, 8, Rgb(color)))
-            .write_to(&mut bytes, ImageFormat::Png)
-            .unwrap();
-        STANDARD.encode(bytes.into_inner())
-    };
     let temp = tempfile::tempdir().unwrap();
-    let script = temp.path().join("variant.json");
-    let design = temp.path().join("variant.figcraft");
-    let commands = json!([
-        {"command":"node.create","as":"screen","params":{"type":"frame","name":"Variant screen","width":400,"height":260}},
-        {"command":"node.create","as":"base","params":{"type":"component","name":"State=Default","x":500,"width":120,"height":60,
-            "children":[{"type":"text","name":"State label","text":"Default"}]}},
-        {"command":"component.addVariant","as":"selected","params":{"id":{"$ref":"base"},"property":"State","value":"Selected"}},
-        {"command":"node.create","as":"wrap","params":{"type":"component","name":"Nested wrapper","x":650,"width":200,"height":100}},
-        {"command":"instance.create","params":{"component":{"$ref":"selected"},"parent":{"$ref":"wrap"}}},
-        {"command":"instance.create","params":{"component":{"$ref":"wrap"},"parent":{"$ref":"screen"}}},
-        {"command":"node.create","as":"card","params":{"type":"component","name":"Cover with image","x":650,"y":150,"width":120,"height":80}},
-        {"command":"node.create","as":"photo","params":{"type":"rectangle","name":"Photo","parent":{"$ref":"card"},"width":100,"height":60,"props":{"fill":"none"}}},
-        {"command":"image.place","params":{"target":{"$ref":"photo"},"data":encode([28,120,110]),"mode":"fit"}},
-        {"command":"instance.create","as":"cover","params":{"component":{"$ref":"card"},"parent":{"$ref":"screen"},"y":120}},
-        {"command":"node.get","as":"contents","params":{"id":{"$ref":"cover"}}},
-        {"command":"image.place","params":{"target":{"$ref":"contents","field":"children/0/id"},"data":encode([160,100,60]),"mode":"fit"}},
-        {"command":"style.create","as":"type-style","params":{"type":"text","name":"State text","from":{"$ref":"base","field":"children/0/id"}}},
-        {"command":"style.apply","params":{"ids":[{"$ref":"base","field":"children/0/id"}],"style":{"$ref":"type-style"}}}
-    ]);
-    fs::write(&script, commands.to_string()).unwrap();
-    let output = Command::new(&cli)
-        .arg("run")
-        .arg(&script)
-        .arg("--out")
-        .arg(&design)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let design = write_design(&cli, temp.path(), &variant_commands(), None);
     let root = temp.path().join("project");
-    let export = decode(&run(&cli, "export", &design, &root, &[]), 0);
+    let export = decode(&run(&cli, &design, &root, ("export", &[])), 0);
     let screen = root.join(export["screens"][0]["file"].as_str().unwrap());
     let generated = fs::read_to_string(screen).unwrap();
     assert!(generated.contains("UiNestedWrapper"));
@@ -374,4 +355,35 @@ fn named_variants_nested_instances_and_unbound_image_overrides() {
             .any(|v| v.contains("DesignTokens.state-text-fontsize"))
     );
     assert_eq!(fs::read_dir(root.join("assets")).unwrap().count(), 2);
+}
+
+fn variant_commands() -> Value {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
+    use std::io::Cursor;
+
+    let encode = |color| {
+        let mut bytes = Cursor::new(vec![]);
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(8, 8, Rgb(color)))
+            .write_to(&mut bytes, ImageFormat::Png)
+            .unwrap();
+        STANDARD.encode(bytes.into_inner())
+    };
+    json!([
+        {"command":"node.create","as":"screen","params":{"type":"frame","name":"Variant screen","width":400,"height":260}},
+        {"command":"node.create","as":"base","params":{"type":"component","name":"State=Default","x":500,"width":120,"height":60,
+            "children":[{"type":"text","name":"State label","text":"Default"}]}},
+        {"command":"component.addVariant","as":"selected","params":{"id":{"$ref":"base"},"property":"State","value":"Selected"}},
+        {"command":"node.create","as":"wrap","params":{"type":"component","name":"Nested wrapper","x":650,"width":200,"height":100}},
+        {"command":"instance.create","params":{"component":{"$ref":"selected"},"parent":{"$ref":"wrap"}}},
+        {"command":"instance.create","params":{"component":{"$ref":"wrap"},"parent":{"$ref":"screen"}}},
+        {"command":"node.create","as":"card","params":{"type":"component","name":"Cover with image","x":650,"y":150,"width":120,"height":80}},
+        {"command":"node.create","as":"photo","params":{"type":"rectangle","name":"Photo","parent":{"$ref":"card"},"width":100,"height":60,"props":{"fill":"none"}}},
+        {"command":"image.place","params":{"target":{"$ref":"photo"},"data":encode([28,120,110]),"mode":"fit"}},
+        {"command":"instance.create","as":"cover","params":{"component":{"$ref":"card"},"parent":{"$ref":"screen"},"y":120}},
+        {"command":"node.get","as":"contents","params":{"id":{"$ref":"cover"}}},
+        {"command":"image.place","params":{"target":{"$ref":"contents","field":"children/0/id"},"data":encode([160,100,60]),"mode":"fit"}},
+        {"command":"style.create","as":"type-style","params":{"type":"text","name":"State text","from":{"$ref":"base","field":"children/0/id"}}},
+        {"command":"style.apply","params":{"ids":[{"$ref":"base","field":"children/0/id"}],"style":{"$ref":"type-style"}}}
+    ])
 }
