@@ -108,22 +108,33 @@ mod guest {
                 panel(&["Choose an export scope. Save a snapshot to validate, synchronize or write an output directory with the local CLI.".into()])?;
                 return Ok("{}".into());
             }
-            "validation" => {
-                panel(&["Save a snapshot, then run fig2slint export snapshot.json --output PROJECT. The CLI compiles the generated files before writing them. Run fig2slint validate PROJECT to check them again.".into()])?;
-                return Ok("{}".into());
-            }
             "sync" => {
                 panel(&["Save a snapshot, then run fig2slint sync snapshot.json --output PROJECT --dry-run --diff. The CLI reads the export manifest and checks for edits and conflicts.".into()])?;
                 return Ok("{}".into());
             }
-            "preview" | "warnings" | "save" => {}
+            "preview" | "warnings" | "save" | "validation" => {}
             _ => return Ok("{}".into()),
         }
         let results = inspect_calls()
             .iter()
             .map(host)
             .collect::<Result<Vec<_>>>()?;
-        let current_page = results[0]["document"]["page"]["id"].to_string();
+        let request = export_request(&input, &results[0])?;
+        let bundle = capture(results, request)?;
+        let design = bundle.adapt(&BTreeMap::new())?;
+        let export = fig2slint_codegen::generate(&design, &bundle.request, &BTreeMap::new())?;
+        if matches!(control, "save" | "validation") {
+            save_snapshot(&bundle)?;
+        }
+        panel(&result_notes(&export, control, values))?;
+        Ok(serde_json::to_string(
+            &json!({"screens":export.screens,"diagnostics":export.diagnostics}),
+        )?)
+    }
+
+    fn export_request(input: &Value, context: &Value) -> Result<Request> {
+        let values = &input["values"];
+        let current_page = context["document"]["page"]["id"].to_string();
         let selected: Vec<_> = input["selection"]
             .as_array()
             .into_iter()
@@ -154,7 +165,7 @@ mod guest {
         } else {
             serde_json::from_str(mapping).context("parse mapping JSON")?
         };
-        let request = Request {
+        Ok(Request {
             scope,
             generate_project: values["cargo"] == true,
             mappings,
@@ -166,7 +177,10 @@ mod guest {
                     VectorOutput::Native
                 },
             },
-        };
+        })
+    }
+
+    fn capture(results: Vec<Value>, request: Request) -> Result<Bundle> {
         let mut bundle = Bundle::inspected(results, request)?;
         let mut total = 0;
         for (key, call) in bundle.followup_calls(false)? {
@@ -182,30 +196,39 @@ mod guest {
             );
             bundle.accept(key, value);
         }
-        let design = bundle.adapt(&BTreeMap::new())?;
-        let export = fig2slint_codegen::generate(&design, &bundle.request, &BTreeMap::new())?;
-        if control == "save" {
-            let bytes = serde_json::to_vec(&bundle)?;
-            ensure!(
-                bytes.len() <= SNAPSHOT_LIMIT,
-                "Snapshot exceeds the plugin size limit; export the saved design with the CLI"
-            );
-            let name = b"fig2slint-snapshot.json";
-            let mime = b"application/json";
-            let status = unsafe {
-                save_file(
-                    name.as_ptr(),
-                    name.len(),
-                    mime.as_ptr(),
-                    mime.len(),
-                    bytes.as_ptr(),
-                    bytes.len(),
-                )
-            };
-            if status != 0 {
-                anyhow::bail!("FigCraft save dialog: {}", latest_reply()?);
-            }
+        Ok(bundle)
+    }
+
+    fn save_snapshot(bundle: &Bundle) -> Result<()> {
+        let bytes = serde_json::to_vec(&bundle)?;
+        ensure!(
+            bytes.len() <= SNAPSHOT_LIMIT,
+            "Snapshot exceeds the plugin size limit; export the saved design with the CLI"
+        );
+        let name = b"fig2slint-snapshot.json";
+        let mime = b"application/json";
+        let status = unsafe {
+            save_file(
+                name.as_ptr(),
+                name.len(),
+                mime.as_ptr(),
+                mime.len(),
+                bytes.as_ptr(),
+                bytes.len(),
+            )
+        };
+        if status != 0 {
+            anyhow::bail!("FigCraft save dialog: {}", latest_reply()?);
         }
+
+        Ok(())
+    }
+
+    fn result_notes(
+        export: &fig2slint_codegen::Export,
+        control: &str,
+        values: &Value,
+    ) -> Vec<String> {
         let summary = format!(
             "{} screens, {} generated files, {} warnings",
             export.screens.len(),
@@ -228,7 +251,7 @@ mod guest {
                 .unwrap_or("ui/generated/themes/tokens.slint");
             if let Some(bytes) = export.files.get(path) {
                 notes.push(path.into());
-                let code = std::str::from_utf8(bytes)?;
+                let code = String::from_utf8_lossy(bytes);
                 let offset =
                     values["line"].as_f64().unwrap_or(1.0).clamp(1.0, 10_000.0) as usize - 1;
                 notes.extend(
@@ -253,13 +276,10 @@ mod guest {
                     .take(12)
                     .map(|d| format!("{}: {}", d.code, d.message)),
             );
-            if control == "save" {
+            if matches!(control, "save" | "validation") {
                 notes.push("After saving, run fig2slint export fig2slint-snapshot.json --output PROJECT. Use the saved .figcraft file as input when you need vector assets.".into());
             }
         }
-        panel(&notes)?;
-        Ok(serde_json::to_string(
-            &json!({"screens":export.screens,"diagnostics":export.diagnostics}),
-        )?)
+        notes
     }
 }

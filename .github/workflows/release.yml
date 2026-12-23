@@ -59,7 +59,7 @@ jobs:
         with:
           tool: cargo-cyclonedx@0.5.10
       - name: Produce target-specific SBOM
-        run: cargo cyclonedx --manifest-path crates/cli/Cargo.toml --target "$TARGET" --format json --override-filename fig2slint
+        run: cargo cyclonedx --manifest-path crates/cli/Cargo.toml --target "$TARGET" --format json --override-filename fig2slint.cdx
       - name: Sign and notarize macOS release
         if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/')
         id: sign
@@ -71,9 +71,17 @@ jobs:
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
         run: scripts/ci/sign-macos.sh "$CLI_BINARY"
+      - name: Authenticode sign Windows release
+        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/')
+        id: sign_windows
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_PFX: ${{ secrets.WINDOWS_CERTIFICATE_PFX }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: ./scripts/ci/sign-windows.ps1 -Binary $env:CLI_BINARY
       - name: Package and smoke-test portable ZIP
         env:
-          SIGNING: ${{ steps.sign.outputs.signing || 'unsigned' }}
+          SIGNING: ${{ steps.sign.outputs.signing || steps.sign_windows.outputs.signing || 'unsigned' }}
         run: |
           test -s crates/cli/fig2slint.cdx.json
           archive="dist/fig2slint-$TARGET-$SIGNING.zip"
@@ -112,7 +120,7 @@ jobs:
         run: |
           scripts/ci/install-figcraft.sh "$RUNNER_TEMP/figcraft"
           ./scripts/build-plugin.sh
-          cargo cyclonedx --manifest-path crates/plugin/Cargo.toml --target wasm32-unknown-unknown --format json --override-filename fig2slint
+          cargo cyclonedx --manifest-path crates/plugin/Cargo.toml --target wasm32-unknown-unknown --format json --override-filename fig2slint.cdx
       - name: Verify packaged FigCraft plugin
         run: |
           python3 scripts/ci/package.py dist/fig2slint-plugin.zip --plugin dist/fig2slint-plugin --sbom crates/plugin/fig2slint.cdx.json

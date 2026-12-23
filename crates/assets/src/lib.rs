@@ -287,4 +287,45 @@ mod tests {
             assert!(output.is_empty());
         }
     }
+    #[test]
+    fn retains_supported_raster_encodings_and_rejects_mismatched_headers() {
+        let mut output = Files::new();
+        for (name, format) in [("jpg", ImageFormat::Jpeg), ("webp", ImageFormat::WebP)] {
+            let mut buffer = Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(3, 3)
+                .write_to(&mut buffer, format)
+                .unwrap();
+            let asset = Asset {
+                format: name.into(),
+                bytes: buffer.into_inner(),
+            };
+            assert!(matches!(
+                prepare(&asset, &mut output, VectorOutput::Native),
+                Ok(Resource::File(_))
+            ));
+            let wrong = Asset {
+                format: "png".into(),
+                bytes: asset.bytes,
+            };
+            assert!(prepare(&wrong, &mut output, VectorOutput::Native).is_err());
+        }
+        assert!(
+            prepare(
+                &Asset {
+                    format: "gif".into(),
+                    bytes: vec![1]
+                },
+                &mut output,
+                VectorOutput::Native
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn rejects_fonts_without_a_supported_and_parseable_face() {
+        assert!(font(b"ttcf".to_vec()).is_err());
+        assert!(font(b"OTTO".to_vec()).is_err());
+        assert!(font(b"\0\x01\0\0".to_vec()).is_err());
+    }
 }

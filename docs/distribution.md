@@ -28,6 +28,6 @@ macOS tag builds sign with a Developer ID Application certificate and submit to 
 - `APPLE_NOTARY_KEY` is the base64-encoded App Store Connect API private key.
 - `APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER` identify that API key.
 
-A successful notarization produces a `-notarized.zip` label. The standalone command-line executable uses Apple's online ticket lookup. The ZIP itself carries no stapled ticket. Other builds carry an `-unsigned.zip` label where applicable. GitHub provenance, package checksums, and platform signatures are separate checks. [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+A successful notarization produces a `-notarized.zip` label. The standalone command-line executable uses Apple's online ticket lookup. The ZIP itself carries no stapled ticket. Windows tag builds use Authenticode when `WINDOWS_CERTIFICATE_PFX` (base64 PFX) and `WINDOWS_CERTIFICATE_PASSWORD` are both configured, and carry a `-signed.zip` label after verification. Unsigned CLI builds carry an `-unsigned.zip` label. GitHub provenance, package checksums, and platform signatures are separate checks. [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
 
 Review the repository license and third-party redistribution obligations before publishing the archives outside the development workflow. [Slint licensing](https://slint.dev/faqs)

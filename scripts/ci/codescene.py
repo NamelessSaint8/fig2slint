@@ -42,8 +42,10 @@ def git_names(*arguments):
 def review(paths):
     if not paths:
         return {}
-    data = ("\0".join(paths) + "\0").encode()
-    report = run("cs", "review", "--fail-fast", "--output-format", "jsonl", "--file-list", "-", "--null", data=data)
+    if any("\n" in path or "\r" in path for path in paths):
+        raise ValueError("CodeScene review cannot accept line breaks in file paths")
+    data = ("\n".join(paths) + "\n").encode()
+    report = run("cs", "review", "--fail-fast", "--output-format", "jsonl", "--file-list", "-", data=data)
     rows = [json.loads(line, parse_float=Decimal) for line in report.splitlines()]
     results = {row["path"]: row for row in rows}
     if len(rows) != len(paths) or set(results) != set(paths):

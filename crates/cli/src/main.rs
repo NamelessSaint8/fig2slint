@@ -104,6 +104,35 @@ struct ExportArgs {
     prune: bool,
 }
 
+impl ExportArgs {
+    fn apply_options(&self, request: &mut Request) {
+        if let Some(scope) = self.scope() {
+            request.scope = scope;
+        }
+        request.generate_project |= self.generate_project;
+        request.assets.raster &= !self.omit_raster;
+        if self.svg_vectors {
+            request.assets.vector = VectorOutput::Svg;
+        }
+    }
+
+    fn scope(&self) -> Option<Scope> {
+        if let Some(frame) = &self.frame {
+            Some(Scope::Frame(frame.clone()))
+        } else if let Some(page) = &self.page {
+            Some(Scope::Page(page.clone()))
+        } else if !self.selection.is_empty() {
+            Some(Scope::Selection(self.selection.clone()))
+        } else if self.components {
+            Some(Scope::Components)
+        } else if self.tokens {
+            Some(Scope::Tokens)
+        } else {
+            None
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(&cli) {
@@ -175,28 +204,8 @@ fn run(cli: &Cli) -> Result<u8> {
 }
 
 fn export(args: &ExportArgs, cli: &Cli) -> Result<u8> {
-    let scope = if let Some(frame) = &args.frame {
-        Some(Scope::Frame(frame.clone()))
-    } else if let Some(page) = &args.page {
-        Some(Scope::Page(page.clone()))
-    } else if !args.selection.is_empty() {
-        Some(Scope::Selection(args.selection.clone()))
-    } else if args.components {
-        Some(Scope::Components)
-    } else if args.tokens {
-        Some(Scope::Tokens)
-    } else {
-        None
-    };
     let mut bundle = bridge::load(&args.input, cli.figcraft_cli.as_deref(), None)?;
-    if let Some(scope) = scope {
-        bundle.request.scope = scope;
-    }
-    bundle.request.generate_project |= args.generate_project;
-    bundle.request.assets.raster &= !args.omit_raster;
-    if args.svg_vectors {
-        bundle.request.assets.vector = VectorOutput::Svg;
-    }
+    args.apply_options(&mut bundle.request);
     let mappings: BTreeMap<Id, Mapping> = args
         .mappings
         .as_ref()
@@ -242,6 +251,15 @@ fn export(args: &ExportArgs, cli: &Cli) -> Result<u8> {
         output(&plan, &export, cli.json, false, None)?;
         return Ok(if conflict { 4 } else { 0 });
     }
+    let report = validate_export(&export)?;
+    if report.valid {
+        plan.apply(&root)?;
+    }
+    output(&plan, &export, cli.json, report.valid, Some(&report))?;
+    Ok(if report.valid { 0 } else { 3 })
+}
+
+fn validate_export(export: &fig2slint_codegen::Export) -> Result<fig2slint_validation::Report> {
     let temp = tempfile::tempdir()?;
     for (file, bytes) in &export.files {
         let path = temp.path().join(file);
@@ -259,11 +277,7 @@ fn export(args: &ExportArgs, cli: &Cli) -> Result<u8> {
             file.path = relative.display().to_string();
         }
     }
-    if report.valid {
-        plan.apply(&root)?;
-    }
-    output(&plan, &export, cli.json, report.valid, Some(&report))?;
-    Ok(if report.valid { 0 } else { 3 })
+    Ok(report)
 }
 
 fn output(

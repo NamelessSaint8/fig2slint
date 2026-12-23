@@ -166,3 +166,127 @@ fn validates_pinned_theme_modes_and_reports_unsupported_visual_properties() {
         assert!(messages.contains(&expected), "{messages:?}");
     }
 }
+
+fn add_typed_tokens(snapshot: &mut Value) {
+    snapshot["variables"]["collections"].as_array_mut().unwrap().push(json!({
+        "id":"extra", "name":"Extra", "modes":[{"id":"base","name":"Default"},{"id":"contrast","name":"Contrast"}]
+    }));
+    for variable in [
+        json!({"id":"message","name":"Message","collection":"extra","resolvedType":"string",
+               "values":{"base":{"type":"string","value":"Typed string"}}}),
+        json!({"id":"show","name":"Show","collection":"extra","resolvedType":"boolean",
+               "values":{"base":{"type":"boolean","value":true},"contrast":{"type":"boolean","value":false}}}),
+        json!({"id":"bad","name":"Unsupported calculation","collection":"extra","resolvedType":"color",
+               "values":{"base":{"type":"mix","value":null}}}),
+        json!({"id":"easing","name":"Timing","collection":"extra","resolvedType":"easing","values":{}}),
+        json!({"id":"orphan","name":"Unknown collection","collection":"missing","resolvedType":"string","values":{}}),
+    ] {
+        snapshot["variables"]["variables"]
+            .as_array_mut()
+            .unwrap()
+            .push(variable);
+    }
+}
+
+#[test]
+fn translates_fixed_anchors_and_typed_tokens_and_reports_unavailable_values() {
+    let Some(fixture) = Fixture::open() else {
+        return;
+    };
+    let path = fixture.snapshot();
+    let mut snapshot: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    add_typed_tokens(&mut snapshot);
+    snapshot["context"]["document"]["colorProfile"] = json!("displayP3");
+    let dashboard = &mut snapshot["context"]["nodes"][0];
+    dashboard["explicit"]["layout"]["mode"] = json!("unsupported");
+    let children = dashboard["children"].as_array_mut().unwrap();
+    for (node, anchor) in children
+        .iter_mut()
+        .zip(["right", "center", "stretch", "scale"])
+    {
+        node["explicit"]["constraints"] = json!({"horizontal":anchor,"vertical":anchor});
+    }
+    let title = &mut children[0]["children"][0]["explicit"];
+    title["boundVariables"] = json!({"characters":"message","visible":"show","fontSize":"missing"});
+    title["lineHeight"] = json!("20px");
+    title["textStyleRanges"] = json!([[0, 3, "A"], [3, 6, "B"]]);
+    title["textDecoration"] = json!("underline");
+    save_value(&path, &snapshot);
+    let report = fixture.export(&path, "anchors", &["--frame", "Dashboard"]);
+    let code = screen_source(&fixture, "anchors", &report);
+    assert!(code.contains("parent.width - self.width"));
+    assert!(code.contains("(parent.width - self.width) / 2"));
+    assert!(code.contains("max(0px, parent.width -"));
+    assert!(code.contains("parent.width *"));
+    let messages = diagnostic_codes(&report);
+    for expected in [
+        "token-type",
+        "token-value",
+        "token-fallback",
+        "token-collection",
+        "binding",
+        "color-profile",
+        "text-ranges",
+        "typography",
+    ] {
+        assert!(messages.contains(&expected), "{messages:?}");
+    }
+}
+
+fn save_value(path: &Path, value: &Value) {
+    fs::write(path, value.to_string()).unwrap();
+}
+
+fn screen_source(fixture: &Fixture, output: &str, report: &Value) -> String {
+    let screen = report["screens"][0]["file"].as_str().unwrap();
+    fs::read_to_string(fixture.home.path().join(output).join(screen)).unwrap()
+}
+
+fn diagnostic_codes(report: &Value) -> Vec<&str> {
+    report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["code"].as_str())
+        .collect()
+}
+
+#[test]
+fn preserves_controls_without_hiding_degraded_graphics() {
+    let Some(fixture) = Fixture::open() else {
+        return;
+    };
+    let path = fixture.snapshot();
+    let mut snapshot: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let dashboard = &mut snapshot["context"]["nodes"][0]["children"];
+    let header = &mut dashboard[0];
+    header["explicit"]["cornerRadius"] = json!([2, 4, 6, 8]);
+    header["explicit"]["strokes"] = json!([{"type":"solid", "color": "#52AA78"}]);
+    header["explicit"]["strokeWeight"] = json!(2);
+    header["explicit"]["strokeAlign"] = json!("center");
+    header["explicit"]["boundVariables"] = json!({"opacity": "VariableID:3"});
+    let text = &mut header["children"][0]["explicit"];
+    text["fontStyle"] = json!("Italic");
+    text["textAlign"] = json!("right");
+    text["textAlignVertical"] = json!("bottom");
+    text["letterSpacing"] = json!("2px");
+    text["textAutoResize"] = json!("truncate");
+    let feature = &mut dashboard[2]["children"][0]["explicit"];
+    feature["fills"][0]["scale_mode"] = json!("tile");
+    feature["fills"][0]["filters"] = json!({"contrast":0.7});
+    feature["fills"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"type":"solid","color":"#222222"}));
+    save_value(&path, &snapshot);
+    let report = fixture.export(&path, "paint", &["--frame", "Dashboard"]);
+    let code = screen_source(&fixture, "paint", &report);
+    assert!(code.contains("font-italic: true"));
+    assert!(code.contains("overflow: elide"));
+    assert!(code.contains("border-bottom-left-radius: 8px"));
+    assert!(code.contains("border-width: 2px"));
+    let messages = diagnostic_codes(&report);
+    for expected in ["image-transform", "multiple-fills", "stroke"] {
+        assert!(messages.contains(&expected), "{messages:?}");
+    }
+}

@@ -64,37 +64,7 @@ pub fn generate(
         resources: BTreeMap::new(),
         screens: vec![],
     };
-    let mut components = BTreeSet::new();
-    for id in &targets {
-        generator.dependencies(id, &mut components, &mut BTreeSet::new())?;
-    }
-    if matches!(request.scope, Scope::Document) {
-        for node in design
-            .nodes
-            .values()
-            .filter(|node| node.kind == Kind::Component)
-        {
-            generator.dependencies(&node.id, &mut components, &mut BTreeSet::new())?;
-        }
-    }
-    for id in components.iter().chain(targets.iter()) {
-        let node = &design.nodes[id];
-        generator.symbols.entry(id.clone()).or_insert_with(|| {
-            previous
-                .get(id)
-                .filter(|s| valid_symbol(s))
-                .cloned()
-                .unwrap_or_else(|| symbol(node))
-        });
-    }
-    let mut names = BTreeSet::new();
-    let mut stems = BTreeSet::new();
-    for sym in generator.symbols.values() {
-        ensure!(
-            names.insert(&sym.name) && stems.insert(&sym.stem),
-            "generated symbol collision"
-        );
-    }
+    let components = generator.plan_definitions(&targets, &request.scope, previous)?;
     let token_source = theme::emit(design, &mut generator.diagnostics)?;
     generator.write(
         "ui/generated/themes/tokens.slint".into(),
@@ -200,6 +170,47 @@ impl Generator<'_> {
             }
         }
         Ok(())
+    }
+
+    fn plan_definitions(
+        &mut self,
+        targets: &[Id],
+        scope: &Scope,
+        previous: &BTreeMap<Id, Symbol>,
+    ) -> Result<BTreeSet<Id>> {
+        let mut components = BTreeSet::new();
+        for id in targets {
+            self.dependencies(id, &mut components, &mut BTreeSet::new())?;
+        }
+        if matches!(scope, Scope::Document) {
+            for node in self
+                .design
+                .nodes
+                .values()
+                .filter(|node| node.kind == Kind::Component)
+            {
+                self.dependencies(&node.id, &mut components, &mut BTreeSet::new())?;
+            }
+        }
+        for id in components.iter().chain(targets.iter()) {
+            let node = &self.design.nodes[id];
+            self.symbols.entry(id.clone()).or_insert_with(|| {
+                previous
+                    .get(id)
+                    .filter(|s| valid_symbol(s))
+                    .cloned()
+                    .unwrap_or_else(|| symbol(node))
+            });
+        }
+        let mut names = BTreeSet::new();
+        let mut stems = BTreeSet::new();
+        for sym in self.symbols.values() {
+            ensure!(
+                names.insert(&sym.name) && stems.insert(&sym.stem),
+                "generated symbol collision"
+            );
+        }
+        Ok(components)
     }
 
     fn definition(&mut self, id: &str, screen: bool) -> Result<()> {
@@ -415,9 +426,25 @@ impl Generator<'_> {
         if let Some(text) = &node.text {
             self.text(node, text, out, depth, scope);
         }
-        if let Some(image) = &node.image
-            && self.assets.raster
-        {
+        self.raster_image(node, out, depth, scope);
+        if let Some(key) = &node.vector {
+            self.vector(node, key, out, depth, scope);
+        } else {
+            layout::children(self, node, out, depth, scope);
+        }
+        if mapping.is_some() {
+            controls::emit(self, node, out, depth, scope, definition);
+        }
+    }
+
+    fn raster_image(
+        &mut self,
+        node: &Node,
+        out: &mut Source,
+        depth: usize,
+        scope: &RenderScope<'_>,
+    ) {
+        if let Some(image) = node.image.as_ref().filter(|_| self.assets.raster) {
             let bound = node
                 .image_property
                 .as_ref()
@@ -435,14 +462,6 @@ impl Generator<'_> {
                     "Image {{ width: 100%; height: 100%; image-fit: {fit}; source: {source}; }}"
                 ),
             );
-        }
-        if let Some(key) = &node.vector {
-            self.vector(node, key, out, depth, scope);
-        } else {
-            layout::children(self, node, out, depth, scope);
-        }
-        if mapping.is_some() {
-            controls::emit(self, node, out, depth, scope, definition);
         }
     }
 
