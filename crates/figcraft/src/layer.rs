@@ -2,6 +2,14 @@ use super::*;
 
 type Properties = BTreeMap<String, Value>;
 
+struct LayerInput<'a> {
+    raw: &'a Json,
+    explicit: &'a Json,
+    derived: &'a Json,
+    source: u64,
+    id: &'a str,
+}
+
 impl Adapter {
     pub(super) fn node(&mut self, raw: &Json, parent: Option<&str>, depth: usize) -> Result<()> {
         ensure!(
@@ -10,7 +18,6 @@ impl Adapter {
         );
         let source = numeric_id(&raw["id"])?;
         let p = &raw["explicit"];
-        let d = &raw["derived"];
         let id = p["guid"]
             .as_str()
             .filter(|guid| !guid.is_empty())
@@ -22,21 +29,42 @@ impl Adapter {
         if let Some(main) = p["mainComponent"].as_u64() {
             self.source_refs.insert(id.clone(), main);
         }
+        let input = LayerInput {
+            raw,
+            explicit: p,
+            derived: &raw["derived"],
+            source,
+            id: &id,
+        };
+        let mut node = self.describe_layer(&input, parent);
+        self.attach_children(raw, &mut node, depth)?;
+        self.design.nodes.insert(id, node);
+        Ok(())
+    }
+
+    fn describe_layer(&mut self, layer: &LayerInput<'_>, parent: Option<&str>) -> Node {
+        let LayerInput {
+            raw: _,
+            explicit: p,
+            derived: d,
+            source,
+            id,
+        } = *layer;
         let number = |key: &str| n(&p[key], n(&d[key], n(&d["absoluteBounds"][key], 0.0)));
-        let k = kind(s(&raw["type"]));
-        let (fill, image, stroke) = self.paints(p, &id, k);
-        let layout = self.layout(&p["layout"], &id);
-        self.warn_visual_properties(p, &id);
+        let k = kind(s(&layer.raw["type"]));
+        let (fill, image, stroke) = self.paints(p, id, k);
+        let layout = self.layout(&p["layout"], id);
+        self.warn_visual_properties(p, id);
         if k == Kind::Unknown {
             self.warn(
                 "layer-type",
-                Some(&id),
-                format!("Unsupported layer type {:?}", raw["type"]),
+                Some(id),
+                format!("Unsupported layer type {:?}", layer.raw["type"]),
             );
         }
-        let text = (k == Kind::Text).then(|| self.text_layer(p, &id));
-        let (properties, override_values) = self.layer_properties(p, &id);
-        let mapping = self.control_mapping(p, &id, source, s(&raw["name"]));
+        let text = (k == Kind::Text).then(|| self.text_layer(p, id));
+        let (properties, override_values) = self.layer_properties(p, id);
+        let mapping = self.control_mapping(layer);
         let grid = &d["gridCell"];
         let cell = (!grid.is_null()).then(|| Cell {
             row: index(&grid["row"], 0),
@@ -45,10 +73,10 @@ impl Adapter {
             column_span: index(&grid["columnSpan"], 1).max(1),
         });
         let bindings = self.layer_bindings(p);
-        let mut node = Node {
-            id: id.clone(),
+        Node {
+            id: id.to_owned(),
             source: source.to_string(),
-            name: s(&raw["name"]).into(),
+            name: s(&layer.raw["name"]).into(),
             kind: k,
             bounds: Bounds {
                 x: number("x"),
@@ -95,12 +123,15 @@ impl Adapter {
             bindings,
             modes: string_fields(&p["variableModes"]),
             mapping,
-        };
+        }
+    }
+
+    fn attach_children(&mut self, raw: &Json, node: &mut Node, depth: usize) -> Result<()> {
         for child in entries(&raw["children"]) {
             let child_source = numeric_id(&child["id"])?;
-            self.node(child, Some(&id), depth + 1)?;
+            self.node(child, Some(&node.id), depth + 1)?;
             let child_id = self.ids[&child_source].clone();
-            if k == Kind::Group {
+            if node.kind == Kind::Group {
                 // FigCraft groups share the containing frame's coordinates.
                 // Slint containers establish their own local coordinates.
                 let child = self.design.nodes.get_mut(&child_id).unwrap();
@@ -109,7 +140,6 @@ impl Adapter {
             }
             node.children.push(child_id);
         }
-        self.design.nodes.insert(id, node);
         Ok(())
     }
 
@@ -119,86 +149,80 @@ impl Adapter {
         id: &str,
         k: Kind,
     ) -> (Option<String>, Option<ImageRef>, Option<String>) {
-        let mut fill = None;
-        let mut image = None;
-        let paints: Vec<_> = entries(&p["fills"])
-            .filter(|v| v["visible"] != false)
-            .collect();
-        if paints.len() > 1 && k != Kind::Vector {
+        let fills: Vec<_> = visible_paints(&p["fills"]).collect();
+        if k != Kind::Vector && fills.len() > 1 {
             self.warn(
                 "multiple-fills",
                 Some(id),
                 "Only the top visible paint is translated",
             );
         }
-        if let Some(paint) = paints.last() {
-            match s(&paint["type"]) {
-                "solid" => {
-                    fill = color(&paint["color"]);
-                    let opacity = n(&paint["opacity"], 1.0);
-                    if let Some(c) = &mut fill
-                        && opacity != 1.0
-                        && (c.len() == 7 || c.len() == 9)
-                        && c.is_ascii()
-                    {
-                        let a = c
-                            .get(7..9)
-                            .and_then(|v| u8::from_str_radix(v, 16).ok())
-                            .unwrap_or(255);
-                        *c = format!(
-                            "{}{:02x}",
-                            &c[..7],
-                            (f64::from(a) * opacity.clamp(0.0, 1.0)).round() as u8
-                        );
-                    }
-                }
-                "image" => {
-                    image = paint["image"].as_str().map(|v| ImageRef {
-                        key: format!("image:{v}"),
-                        fit: match s(&paint["scale_mode"]) {
-                            "fit" => ImageFit::Contain,
-                            "fill" | "crop" => ImageFit::Cover,
-                            _ => ImageFit::Fill,
-                        },
-                    });
-                    if matches!(s(&paint["scale_mode"]), "crop" | "tile")
-                        || !paint["crop"].is_null()
-                        || n(&paint["rotation"], 0.0) != 0.0
-                        || n(&paint["opacity"], 1.0) != 1.0
-                        || fields(&paint["filters"]).any(|(_, v)| n(v, 0.0) != 0.0)
-                    {
-                        self.warn(
-                            "image-transform",
-                            Some(id),
-                            "Image crop, tile or transform is approximated",
-                        );
-                    }
-                }
-                t if k != Kind::Vector => {
-                    self.warn("paint", Some(id), format!("Unsupported paint {t:?}"))
-                }
-                _ => {}
+        let (fill, image) = fills
+            .last()
+            .map_or((None, None), |paint| self.fill(paint, id, k));
+        (fill, image, self.stroke(p, id, k))
+    }
+
+    fn fill(&mut self, paint: &Json, id: &str, k: Kind) -> (Option<String>, Option<ImageRef>) {
+        match s(&paint["type"]) {
+            "solid" => (solid_color(paint), None),
+            "image" => (None, self.image_fill(paint, id)),
+            name if k != Kind::Vector => {
+                self.warn("paint", Some(id), format!("Unsupported paint {name:?}"));
+                (None, None)
             }
+            _ => (None, None),
         }
-        let strokes: Vec<_> = entries(&p["strokes"])
-            .filter(|v| v["visible"] != false)
-            .collect();
-        let stroke = strokes.last().and_then(|v| color(&v["color"]));
-        if k != Kind::Vector
-            && (!strokes.is_empty()
-                && (stroke.is_none()
-                    || strokes.len() > 1
-                    || matches!(s(&p["strokeAlign"]), "center" | "outside")
-                    || !p["dashes"].is_null()
-                    || !p["strokeSides"].is_null()))
-        {
+    }
+
+    fn image_fill(&mut self, paint: &Json, id: &str) -> Option<ImageRef> {
+        let mode = s(&paint["scale_mode"]);
+        let transforms = [
+            matches!(mode, "crop" | "tile"),
+            !paint["crop"].is_null(),
+            n(&paint["rotation"], 0.0) != 0.0,
+            n(&paint["opacity"], 1.0) != 1.0,
+            fields(&paint["filters"]).any(|(_, value)| n(value, 0.0) != 0.0),
+        ];
+        if transforms.into_iter().any(|present| present) {
+            self.warn(
+                "image-transform",
+                Some(id),
+                "Image crop, tile or transform is approximated",
+            );
+        }
+        let fit = match mode {
+            "fit" => ImageFit::Contain,
+            "fill" | "crop" => ImageFit::Cover,
+            _ => ImageFit::Fill,
+        };
+        paint["image"].as_str().map(|v| ImageRef {
+            key: format!("image:{v}"),
+            fit,
+        })
+    }
+
+    fn stroke(&mut self, p: &Json, id: &str, k: Kind) -> Option<String> {
+        let paints: Vec<_> = visible_paints(&p["strokes"]).collect();
+        let stroke = paints.last().and_then(|v| color(&v["color"]));
+        if k == Kind::Vector || paints.is_empty() {
+            return stroke;
+        }
+        let approximated = [
+            stroke.is_none(),
+            paints.len() > 1,
+            matches!(s(&p["strokeAlign"]), "center" | "outside"),
+            !p["dashes"].is_null(),
+            !p["strokeSides"].is_null(),
+        ];
+        if approximated.into_iter().any(|present| present) {
             self.warn(
                 "stroke",
                 Some(id),
                 "Stroke style or placement is approximated",
             );
         }
-        (fill, image, stroke)
+        stroke
     }
 
     fn layout(&mut self, l: &Json, id: &str) -> Option<Layout> {
@@ -335,19 +359,17 @@ impl Adapter {
         (properties, override_values)
     }
 
-    fn control_mapping(&mut self, p: &Json, id: &str, source: u64, name: &str) -> Option<Mapping> {
-        let metadata = &p["pluginData"];
-        let mut mapping = self
-            .mappings
-            .get(id)
-            .or_else(|| self.mappings.get(&source.to_string()))
-            .or_else(|| self.mappings.get(name))
-            .cloned();
-        if mapping.is_none()
-            && let Some(value) = metadata["fig2slint.mapping"].as_str()
-        {
+    fn control_mapping(&mut self, layer: &LayerInput<'_>) -> Option<Mapping> {
+        let name = s(&layer.raw["name"]);
+        let keys = [layer.id, &layer.source.to_string(), name];
+        let configured = keys.iter().find_map(|key| self.mappings.get(*key)).cloned();
+        configured.or_else(|| self.metadata_mapping(&layer.explicit["pluginData"], layer.id))
+    }
+
+    fn metadata_mapping(&mut self, metadata: &Json, id: &str) -> Option<Mapping> {
+        if let Some(value) = metadata["fig2slint.mapping"].as_str() {
             match serde_json::from_str(value) {
-                Ok(v) => mapping = Some(v),
+                Ok(mapping) => return Some(mapping),
                 Err(error) => self.warn(
                     "mapping",
                     Some(id),
@@ -355,21 +377,18 @@ impl Adapter {
                 ),
             }
         }
-        if mapping.is_none()
-            && let Some(value) = metadata["fig2slint.semantic"].as_str()
-        {
-            match serde_json::from_value(json!(value)) {
-                Ok(control) => {
-                    mapping = Some(Mapping {
-                        control,
-                        style: WidgetStyle::Native,
-                        label: None,
-                    })
-                }
-                Err(_) => self.warn("mapping", Some(id), format!("Unknown control {value:?}")),
+        let value = metadata["fig2slint.semantic"].as_str()?;
+        match serde_json::from_value(json!(value)) {
+            Ok(control) => Some(Mapping {
+                control,
+                style: WidgetStyle::Native,
+                label: None,
+            }),
+            Err(_) => {
+                self.warn("mapping", Some(id), format!("Unknown control {value:?}"));
+                None
             }
         }
-        mapping
     }
 
     fn layer_bindings(&self, p: &Json) -> BTreeMap<String, Id> {
@@ -392,6 +411,31 @@ impl Adapter {
         }
         bindings
     }
+}
+
+fn visible_paints(raw: &Json) -> impl Iterator<Item = &Json> {
+    entries(raw).filter(|paint| paint["visible"] != false)
+}
+
+fn solid_color(paint: &Json) -> Option<String> {
+    let mut fill = color(&paint["color"])?;
+    let opacity = n(&paint["opacity"], 1.0);
+    if opacity == 1.0 || !fill.is_ascii() || !matches!(fill.len(), 7 | 9) {
+        return Some(fill);
+    }
+    let alpha = fill
+        .get(7..9)
+        .and_then(|v| u8::from_str_radix(v, 16).ok())
+        .unwrap_or(255);
+    fill.truncate(7);
+    use std::fmt::Write;
+    write!(
+        fill,
+        "{:02x}",
+        (f64::from(alpha) * opacity.clamp(0.0, 1.0)).round() as u8
+    )
+    .unwrap();
+    Some(fill)
 }
 
 fn kind(raw: &str) -> Kind {

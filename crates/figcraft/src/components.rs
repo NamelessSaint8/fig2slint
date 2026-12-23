@@ -54,89 +54,130 @@ impl Adapter {
                 continue;
             };
             self.design.nodes.get_mut(&instance).unwrap().component = Some(main.clone());
-            self.overrides(&main, &instance, &main, &instance, 0);
+            self.overrides(&main, &instance);
         }
     }
 
-    fn overrides(&mut self, component: &str, instance: &str, main: &str, copy: &str, depth: usize) {
-        if depth > MAX_DEPTH {
-            return;
-        }
-        let a = &self.design.nodes[main];
-        let b = &self.design.nodes[copy];
-        let mut updates = Vec::new();
-        if a.text_property
-            .as_ref()
-            .is_none_or(|v| v.starts_with("layer-"))
-            && let (Some(a), Some(b)) = (&a.text, &b.text)
-            && a.value != b.value
-        {
-            updates.push((
-                "text",
-                Value::String(a.value.clone()),
-                Value::String(b.value.clone()),
-            ));
-        }
-        if a.visible_property
-            .as_ref()
-            .is_none_or(|v| v.starts_with("layer-"))
-            && a.visible != b.visible
-            && depth > 0
-        {
-            updates.push(("visible", Value::Bool(a.visible), Value::Bool(b.visible)));
-        }
-        if let (Some(a), Some(b)) = (&a.image, &b.image)
-            && a.key != b.key
-        {
-            updates.push((
-                "image",
-                Value::Image(a.key.clone()),
-                Value::Image(b.key.clone()),
-            ));
-        }
-        let children: Vec<_> = a
-            .children
-            .iter()
-            .cloned()
-            .zip(b.children.iter().cloned())
-            .collect();
-        let diverged = a.children.len() != b.children.len()
-            || (depth > 0 && (a.kind != b.kind || a.name != b.name))
-            || a.fill != b.fill
-            || a.stroke != b.stroke
-            || a.opacity != b.opacity;
-        if diverged {
-            self.warn(
-                "instance-override",
-                Some(instance),
-                "A structural or visual override needs manual integration",
-            );
-        }
-        for (field, default, value) in updates {
-            let property = format!("layer-{main}-{field}");
-            self.design
-                .nodes
-                .get_mut(component)
-                .unwrap()
-                .properties
-                .insert(property.clone(), default);
-            self.design
-                .nodes
-                .get_mut(instance)
-                .unwrap()
-                .overrides
-                .insert(property.clone(), value);
-            let node = self.design.nodes.get_mut(main).unwrap();
-            match field {
-                "text" => node.text_property = Some(property),
-                "visible" => node.visible_property = Some(property),
-                _ => node.image_property = Some(property),
+    fn overrides(&mut self, component: &str, instance: &str) {
+        let mut pending = vec![(component.to_owned(), instance.to_owned(), false)];
+        while let Some((main, copy, nested)) = pending.pop() {
+            let a = &self.design.nodes[&main];
+            let b = &self.design.nodes[&copy];
+            let updates = [
+                Override::text(a, b),
+                Override::visibility(a, b, nested),
+                Override::image(a, b),
+            ];
+            let layers_differ = diverged(a, b, nested);
+            pending.extend(child_pairs(&self.design, a, b));
+            if layers_differ {
+                self.warn(
+                    "instance-override",
+                    Some(instance),
+                    "A structural or visual override needs manual integration",
+                );
             }
-        }
-        for (a, b) in children {
-            if self.design.nodes[&a].kind == self.design.nodes[&b].kind {
-                self.overrides(component, instance, &a, &b, depth + 1);
+            for update in updates.into_iter().flatten() {
+                self.apply_override((component, instance), &main, update);
             }
         }
     }
+
+    fn apply_override(&mut self, owners: (&str, &str), layer: &str, update: Override) {
+        let (component, instance) = owners;
+        let property = format!("layer-{layer}-{}", update.field);
+        self.design
+            .nodes
+            .get_mut(component)
+            .unwrap()
+            .properties
+            .insert(property.clone(), update.default);
+        self.design
+            .nodes
+            .get_mut(instance)
+            .unwrap()
+            .overrides
+            .insert(property.clone(), update.value);
+        let node = self.design.nodes.get_mut(layer).unwrap();
+        match update.field {
+            "text" => node.text_property = Some(property),
+            "visible" => node.visible_property = Some(property),
+            _ => node.image_property = Some(property),
+        }
+    }
+}
+
+fn child_pairs(design: &Design, main: &Node, copy: &Node) -> Vec<(Id, Id, bool)> {
+    main.children
+        .iter()
+        .zip(&copy.children)
+        .rev()
+        .filter(|(a, b)| design.nodes[*a].kind == design.nodes[*b].kind)
+        .map(|(a, b)| (a.clone(), b.clone(), true))
+        .collect()
+}
+
+fn diverged(main: &Node, copy: &Node, nested: bool) -> bool {
+    let structure = [
+        main.children.len() != copy.children.len(),
+        nested && main.kind != copy.kind,
+        nested && main.name != copy.name,
+    ];
+    let paint = [
+        main.fill != copy.fill,
+        main.stroke != copy.stroke,
+        main.opacity != copy.opacity,
+    ];
+    structure.into_iter().chain(paint).any(|change| change)
+}
+
+struct Override {
+    field: &'static str,
+    default: Value,
+    value: Value,
+}
+
+impl Override {
+    fn text(main: &Node, copy: &Node) -> Option<Self> {
+        let default = &main.text.as_ref()?.value;
+        let value = &copy.text.as_ref()?.value;
+        if default == value || is_explicit(&main.text_property) {
+            return None;
+        }
+        Some(Self {
+            field: "text",
+            default: Value::String(default.clone()),
+            value: Value::String(value.clone()),
+        })
+    }
+
+    fn visibility(main: &Node, copy: &Node, nested: bool) -> Option<Self> {
+        if !nested || main.visible == copy.visible {
+            return None;
+        }
+        if is_explicit(&main.visible_property) {
+            return None;
+        }
+        Some(Self {
+            field: "visible",
+            default: Value::Bool(main.visible),
+            value: Value::Bool(copy.visible),
+        })
+    }
+
+    fn image(main: &Node, copy: &Node) -> Option<Self> {
+        let default = &main.image.as_ref()?.key;
+        let value = &copy.image.as_ref()?.key;
+        (default != value).then(|| Self {
+            field: "image",
+            default: Value::Image(default.clone()),
+            value: Value::Image(value.clone()),
+        })
+    }
+}
+
+fn is_explicit(property: &Option<String>) -> bool {
+    property
+        .as_ref()
+        .is_some_and(|value| !value.starts_with("layer-"))
 }

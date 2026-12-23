@@ -47,6 +47,11 @@ jobs:
           git merge-base --is-ancestor HEAD origin/main
           rustup toolchain install 1.95.0 --profile minimal --target "$TARGET"
           rustup override set 1.95.0
+      - name: Install Linux font development libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev
       - name: Build and test native CLI
         run: |
           cargo build --release --locked --target "$TARGET" -p fig2slint-cli

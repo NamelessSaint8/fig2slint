@@ -2,133 +2,122 @@ use super::*;
 
 impl Adapter {
     pub(super) fn read_tokens(&mut self, raw: &Json, styles: &Json) {
-        for c in entries(&raw["collections"]) {
-            let modes = entries(&c["modes"])
-                .filter_map(|m| Some((m["id"].as_str()?.into(), m["name"].as_str()?.into())))
-                .collect();
-            self.design.collections.insert(
-                s(&c["id"]).into(),
-                Collection {
-                    name: s(&c["name"]).into(),
-                    modes,
-                },
-            );
+        for collection in entries(&raw["collections"]) {
+            self.read_collection(collection);
         }
-        for t in entries(&raw["variables"]) {
-            let key = s(&t["id"]);
-            let ty = match s(&t["resolvedType"]) {
-                "color" => ValueType::Color,
-                "number" => ValueType::Number,
-                "string" => ValueType::String,
-                "boolean" => ValueType::Bool,
-                ty => {
-                    self.warn(
-                        "token-type",
-                        None,
-                        format!("Skipping token {key:?} of type {ty:?}"),
-                    );
-                    continue;
-                }
-            };
-            let values = fields(&t["values"])
-                .filter_map(|(mode, v)| {
-                    let x = &v["value"];
-                    let value = match s(&v["type"]) {
-                        "alias" => x.as_str().map(|v| Value::Alias(v.into())),
-                        "color" => color(x).map(Value::Color),
-                        "number" => x
-                            .as_f64()
-                            .filter(|v| v.abs() <= 1_000_000.0)
-                            .map(Value::Number),
-                        "string" | "boolean" => simple(x),
-                        _ => None,
-                    };
-                    if value.is_none() {
-                        self.warn(
-                            "token-value",
-                            None,
-                            format!("Token {key:?} has an unsupported value in {mode:?}"),
-                        );
-                    }
-                    value.map(|value| (mode.clone(), value))
-                })
-                .collect();
-            self.design.tokens.insert(
-                key.into(),
-                Token {
-                    name: s(&t["name"]).into(),
-                    collection: s(&t["collection"]).into(),
-                    kind: ty,
-                    values,
-                },
-            );
+        for variable in entries(&raw["variables"]) {
+            self.read_variable(variable);
         }
         for style in entries(styles) {
-            let id = s(&style["id"]);
-            match s(&style["type"]) {
-                "text" => {
-                    let props = &style["style"];
-                    let size = n(&props["font_size"], 12.0);
-                    let spacing = &props["letter_spacing"];
-                    let spacing = match s(&spacing["unit"]) {
-                        "percent" => n(&spacing["value"], 0.0) * size / 100.0,
-                        "px" => n(&spacing["value"], 0.0),
-                        _ => 0.0,
-                    };
-                    for (key, value) in [
-                        ("fontSize", Value::Number(size)),
-                        ("fontFamily", Value::String(s(&props["font_family"]).into())),
-                        ("letterSpacing", Value::Number(spacing)),
-                    ] {
-                        let ty = if key == "fontFamily" {
-                            ValueType::String
-                        } else {
-                            ValueType::Number
-                        };
-                        let value = style["bound"][key]
-                            .as_str()
-                            .map_or(value, |id| Value::Alias(id.into()));
-                        self.style_token(style, id, key, "Typography", ty, value);
-                    }
-                }
-                "paint" => {
-                    let paints: Vec<_> = entries(&style["paints"]).collect();
-                    if let [paint] = paints.as_slice()
-                        && paint["type"] == "solid"
-                        && n(&paint["opacity"], 1.0) == 1.0
-                        && let Some(color) = color(&paint["color"])
-                    {
-                        self.style_token(
-                            style,
-                            id,
-                            "color",
-                            "Paint styles",
-                            ValueType::Color,
-                            Value::Color(color),
-                        );
-                    }
-                }
-                "effect" | "grid" | "animation" => {
-                    self.warn(
-                        "style-type",
-                        None,
-                        format!("Style {:?} requires manual integration", style["name"]),
-                    );
-                }
-                _ => {}
-            }
+            self.read_style(style);
         }
     }
 
-    fn style_token(
-        &mut self,
-        style: &Json,
-        id: &str,
-        key: &str,
-        name: &str,
-        ty: ValueType,
-        value: Value,
-    ) {
+    fn read_collection(&mut self, collection: &Json) {
+        let modes = entries(&collection["modes"])
+            .filter_map(|mode| Some((mode["id"].as_str()?.into(), mode["name"].as_str()?.into())))
+            .collect();
+        self.design.collections.insert(
+            s(&collection["id"]).into(),
+            Collection {
+                name: s(&collection["name"]).into(),
+                modes,
+            },
+        );
+    }
+
+    fn read_variable(&mut self, raw: &Json) {
+        let id = s(&raw["id"]);
+        let normalized = s(&raw["resolvedType"]);
+        let Some(kind) = variable_type(normalized) else {
+            self.warn(
+                "token-type",
+                None,
+                format!("Skipping token {id:?} of type {normalized:?}"),
+            );
+            return;
+        };
+        let values = fields(&raw["values"])
+            .filter_map(|(mode, raw)| {
+                let value = variable_value(raw);
+                if value.is_none() {
+                    self.warn(
+                        "token-value",
+                        None,
+                        format!("Token {id:?} has an unsupported value in {mode:?}"),
+                    );
+                }
+                value.map(|value| (mode.clone(), value))
+            })
+            .collect();
+        self.design.tokens.insert(
+            id.into(),
+            Token {
+                name: s(&raw["name"]).into(),
+                collection: s(&raw["collection"]).into(),
+                kind,
+                values,
+            },
+        );
+    }
+
+    fn read_style(&mut self, style: &Json) {
+        match s(&style["type"]) {
+            "text" => self.read_text_style(style),
+            "paint" => self.read_paint_style(style),
+            "effect" | "grid" | "animation" => self.warn(
+                "style-type",
+                None,
+                format!("Style {:?} requires manual integration", style["name"]),
+            ),
+            _ => {}
+        }
+    }
+
+    fn read_text_style(&mut self, style: &Json) {
+        let props = &style["style"];
+        let size = n(&props["font_size"], 12.0);
+        let fields = [
+            ("fontSize", ValueType::Number, Value::Number(size)),
+            (
+                "fontFamily",
+                ValueType::String,
+                Value::String(s(&props["font_family"]).into()),
+            ),
+            (
+                "letterSpacing",
+                ValueType::Number,
+                Value::Number(spacing(&props["letter_spacing"], size)),
+            ),
+        ];
+        for (key, kind, value) in fields {
+            let value = style["bound"][key]
+                .as_str()
+                .map_or(value, |id| Value::Alias(id.into()));
+            self.style_token(style, "Typography", (key, kind, value));
+        }
+    }
+
+    fn read_paint_style(&mut self, style: &Json) {
+        let paints: Vec<_> = entries(&style["paints"]).collect();
+        let [paint] = paints.as_slice() else {
+            return;
+        };
+        if paint["type"] != "solid" || n(&paint["opacity"], 1.0) != 1.0 {
+            return;
+        }
+        if let Some(value) = color(&paint["color"]) {
+            self.style_token(
+                style,
+                "Paint styles",
+                ("color", ValueType::Color, Value::Color(value)),
+            );
+        }
+    }
+
+    fn style_token(&mut self, style: &Json, name: &str, field: (&str, ValueType, Value)) {
+        let (key, kind, value) = field;
+        let id = s(&style["id"]);
         let collection = format!("fig2slint:style:{name}");
         self.design
             .collections
@@ -142,9 +131,42 @@ impl Adapter {
             Token {
                 name: format!("{}/{key}", s(&style["name"])),
                 collection,
-                kind: ty,
+                kind,
                 values: BTreeMap::from([("default".into(), value)]),
             },
         );
+    }
+}
+
+fn spacing(raw: &Json, size: f64) -> f64 {
+    let value = n(&raw["value"], 0.0);
+    match s(&raw["unit"]) {
+        "percent" => value * size / 100.0,
+        "px" => value,
+        _ => 0.0,
+    }
+}
+
+fn variable_type(kind: &str) -> Option<ValueType> {
+    Some(match kind {
+        "color" => ValueType::Color,
+        "number" => ValueType::Number,
+        "string" => ValueType::String,
+        "boolean" => ValueType::Bool,
+        _ => return None,
+    })
+}
+
+fn variable_value(raw: &Json) -> Option<Value> {
+    let value = &raw["value"];
+    match s(&raw["type"]) {
+        "alias" => value.as_str().map(|v| Value::Alias(v.into())),
+        "color" => color(value).map(Value::Color),
+        "number" => value
+            .as_f64()
+            .filter(|v| v.abs() <= 1_000_000.0)
+            .map(Value::Number),
+        "string" | "boolean" => simple(value),
+        _ => None,
     }
 }
