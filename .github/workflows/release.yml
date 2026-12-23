@@ -91,10 +91,11 @@ jobs:
           test -s crates/cli/fig2slint.cdx.json
           archive="dist/fig2slint-$TARGET-$SIGNING.zip"
           python3 scripts/ci/package.py "$archive" --binary "$CLI_BINARY" --sbom crates/cli/fig2slint.cdx.json
-          unzip -q "$archive" -d "$RUNNER_TEMP/fig2slint-package"
-          unpacked="$RUNNER_TEMP/fig2slint-package/${archive##*/}"
+          unpack_dir="dist/fig2slint-package-test"
+          python3 -m zipfile --extract "$archive" "$unpack_dir"
+          unpacked="$unpack_dir/${archive##*/}"
           unpacked="${unpacked%.zip}/${CLI_BINARY##*/}"
-          chmod +x "$unpacked"
+          if [[ "$RUNNER_OS" != Windows ]]; then chmod +x "$unpacked"; fi
           "$unpacked" --version
           "$unpacked" validate examples/workspace
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
