@@ -1,7 +1,7 @@
 """Revision comparison using CLI findings and before/after scores."""
 import json
 
-from codescene_common import git_names, is_source, review, run, score
+from codescene_common import earlier_sources, staged_changes, source_changes, review, run, score
 
 
 def finding_regressions(results):
@@ -38,26 +38,6 @@ def delta_metadata(document, expected):
     check_findings(metadata["status"], results, expected)
 
 
-def source_changes(comparison):
-    changes = {}
-    entries = iter(git_names("diff", *comparison, "--name-status", "--find-renames", "--diff-filter=ACMRT", "-z", "--"))
-    for status in entries:
-        original = next(entries)
-        destination = next(entries) if status.startswith(("R", "C")) else original
-        changes[destination] = "" if status == "A" else original
-    return {path: former for path, former in changes.items() if is_source(path)}
-
-
-def earlier_sources(changes):
-    return {path: former for path, former in changes.items() if is_source(former)}
-
-
-def check_unstaged(paths):
-    unstaged = git_names("diff", "--name-only", "-z", "--")
-    if set(unstaged).intersection(paths):
-        raise ValueError("Stage the complete source changes before comparing scores")
-
-
 def compare_scores(baseline, head, earlier):
     prior = review(sorted({f"{baseline}:./{path}" for path in earlier.values()}))
     current_paths = {path: f"{head}:./{path}" if head else path for path in earlier}
@@ -73,8 +53,7 @@ def delta(baseline, head):
     if head is None:
         baseline = "HEAD"
         comparison = ("--staged",)
-        paths = source_changes(("--cached",))
-        check_unstaged(paths)
+        paths = staged_changes()
     else:
         comparison = (baseline, head)
         paths = source_changes(comparison)

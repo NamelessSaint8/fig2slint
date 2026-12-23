@@ -32,6 +32,28 @@ def git_names(*arguments):
     return run("git", *arguments).decode().split("\0")[:-1]
 
 
+def source_changes(comparison):
+    changes = {}
+    entries = iter(git_names("diff", *comparison, "--name-status", "--find-renames", "--diff-filter=ACMRT", "-z", "--"))
+    for status in entries:
+        original = next(entries)
+        destination = next(entries) if status.startswith(("R", "C")) else original
+        changes[destination] = "" if status == "A" else original
+    return {path: former for path, former in changes.items() if is_source(path)}
+
+
+def earlier_sources(changes):
+    return {path: former for path, former in changes.items() if is_source(former)}
+
+
+def staged_changes():
+    paths = source_changes(("--cached",))
+    unstaged = git_names("diff", "--name-only", "-z", "--")
+    if set(unstaged).intersection(paths):
+        raise ValueError("Stage the complete source changes before comparing scores")
+    return paths
+
+
 def review(paths):
     if any(path.startswith("-") for path in paths):
         raise ValueError("CodeScene review paths cannot begin with an option")
