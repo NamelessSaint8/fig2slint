@@ -91,129 +91,112 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
 
     fn configure(&mut self, node: &Node, state: &Widget) {
         use Control::*;
-        let generator = &mut *self.generator;
-        let out = &mut *self.out;
-        let d = self.depth + 1;
-        let scope = self.scope;
+        match state.control {
+            Button | Navigation | Checkbox | Switch | Label => self.configure_label(node, state),
+            TextInput | PasswordInput => self.configure_input(state),
+            Tabs => self.configure_tabs(node),
+            _ => self.configure_value(state),
+        }
+    }
+
+    fn configure_label(&mut self, node: &Node, state: &Widget) {
+        use Control::*;
         let id = &state.id;
+        let depth = self.depth + 1;
         let text = if state.definition {
             "root.control-label"
         } else {
             &state.label
         };
+        self.out.line(depth, format!("text: {text};"));
         match state.control {
-            Button | Navigation => {
-                out.line(d, format!("text: {text};"));
-                out.line(d, format!("clicked => {{ root.activated({id}); }}"));
-            }
-            Checkbox | Switch => {
-                out.line(d, format!("text: {text};"));
-                out.line(
-                    d,
-                    format!(
-                        "toggled => {{ root.edited({id}, self.checked ? \"true\" : \"false\"); }}"
-                    ),
-                );
-            }
-            Label => {
-                out.line(d, format!("text: {text};"));
-                if let Some(t) = find_text(generator.design, node, 0) {
-                    out.line(
-                        d,
-                        format!(
-                            "font-family: {}; font-size: {}; font-weight: {};",
-                            string(&t.family),
-                            px(t.size),
-                            t.weight
-                        ),
-                    );
-                }
-            }
-            TextInput | PasswordInput => {
-                let placeholder = if state.definition {
-                    "root.control-placeholder"
-                } else {
-                    &state.label
-                };
-                out.line(d, format!("placeholder-text: {placeholder};"));
-                if state.control == PasswordInput {
-                    out.line(d, "input-type: password;");
-                }
-                out.line(
-                    d,
-                    format!("edited(value) => {{ root.edited({id}, value); }}"),
-                );
-                if state.definition {
-                    out.line(d, "accepted(value) => { root.accepted(value); }");
-                }
-            }
-            Dropdown => {
-                if state.definition {
-                    out.line(d, "model: root.control-options;");
-                }
-                out.line(
-                    d,
-                    format!("selected(value) => {{ root.edited({id}, value); }}"),
-                );
-            }
-            Slider => {
-                if state.definition {
-                    out.line(
-                        d,
-                        "minimum: root.control-minimum; maximum: root.control-maximum;",
-                    );
-                }
-                out.line(
-                    d,
-                    format!(r#"changed(value) => {{ root.edited({id}, "\{{value}}"); }}"#),
-                );
-            }
-            Progress if state.definition => {
-                out.line(d, "progress: root.control-progress;");
-            }
-            List => {
-                if state.definition {
-                    out.line(d, "model: root.control-items;");
-                }
-                out.line(
-                    d,
-                    format!(
-                        r#"current-item-changed(index) => {{ root.edited({id}, "\{{index}}"); }}"#
-                    ),
-                );
-            }
-            Table => {
-                if state.definition {
-                    out.line(d, "rows: root.control-rows; columns: root.control-columns;");
-                }
-                out.line(
-                    d,
-                    format!(
-                        r#"current-row-changed(index) => {{ root.edited({id}, "\{{index}}"); }}"#
-                    ),
-                );
-            }
-            Tabs => {
-                let tabs: Vec<_> = node
-                    .children
-                    .iter()
-                    .map(|id| &generator.design.nodes[id])
-                    .filter(|n| n.visible && matches!(n.kind, Kind::Frame | Kind::Group))
-                    .collect();
-                if tabs.is_empty() {
-                    generator.warn(
-                        "tabs",
-                        Some(&node.id),
-                        "Add a named frame or group for each tab",
-                    );
-                }
-                for child in tabs {
-                    out.line(d, format!("Tab {{ title: {};", string(&child.name)));
-                    generator.element(child, out, d + 1, Placement::Root, scope);
-                    out.line(d, "}");
-                }
-            }
-            _ => {}
+            Button | Navigation => self
+                .out
+                .line(depth, format!("clicked => {{ root.activated({id}); }}")),
+            Checkbox | Switch => self.out.line(
+                depth,
+                format!("toggled => {{ root.edited({id}, self.checked ? \"true\" : \"false\"); }}"),
+            ),
+            Label => self.label_font(node),
+            _ => unreachable!(),
+        }
+    }
+
+    fn label_font(&mut self, node: &Node) {
+        if let Some(t) = find_text(self.generator.design, node, 0) {
+            self.out.line(
+                self.depth + 1,
+                format!(
+                    "font-family: {}; font-size: {}; font-weight: {};",
+                    string(&t.family),
+                    px(t.size),
+                    t.weight
+                ),
+            );
+        }
+    }
+
+    fn configure_input(&mut self, state: &Widget) {
+        let id = &state.id;
+        let depth = self.depth + 1;
+        let placeholder = if state.definition {
+            "root.control-placeholder"
+        } else {
+            &state.label
+        };
+        self.out
+            .line(depth, format!("placeholder-text: {placeholder};"));
+        if state.control == Control::PasswordInput {
+            self.out.line(depth, "input-type: password;");
+        }
+        self.out.line(
+            depth,
+            format!("edited(value) => {{ root.edited({id}, value); }}"),
+        );
+        if state.definition {
+            self.out
+                .line(depth, "accepted(value) => { root.accepted(value); }");
+        }
+    }
+
+    fn configure_value(&mut self, state: &Widget) {
+        let Some(model) = model(state.control) else {
+            return;
+        };
+        let depth = self.depth + 1;
+        if state.definition {
+            self.out.line(depth, model.binding);
+        }
+        if let Some((name, param, value)) = model.event {
+            let id = &state.id;
+            self.out.line(
+                depth,
+                format!("{name}({param}) => {{ root.edited({id}, {value}); }}"),
+            );
+        }
+    }
+
+    fn configure_tabs(&mut self, node: &Node) {
+        let tabs: Vec<_> = node
+            .children
+            .iter()
+            .map(|id| &self.generator.design.nodes[id])
+            .filter(|n| n.visible && matches!(n.kind, Kind::Frame | Kind::Group))
+            .collect();
+        if tabs.is_empty() {
+            self.generator.warn(
+                "tabs",
+                Some(&node.id),
+                "Add a named frame or group for each tab",
+            );
+        }
+        let depth = self.depth + 1;
+        for child in tabs {
+            self.out
+                .line(depth, format!("Tab {{ title: {};", string(&child.name)));
+            self.generator
+                .element(child, self.out, depth + 1, Placement::Root, self.scope);
+            self.out.line(depth, "}");
         }
     }
 }
@@ -280,11 +263,7 @@ fn widget_type(mapping: &Mapping) -> &'static str {
 
 fn declare_properties(out: &mut Source, depth: usize, state: &Widget) {
     use Control::*;
-    let interactive = state.interactive();
-    let label_expr = &state.label;
-    let widget = &state.name;
-
-    if interactive {
+    if state.interactive() {
         out.line(depth, "in property <bool> control-enabled: true;");
     }
     if matches!(
@@ -293,61 +272,78 @@ fn declare_properties(out: &mut Source, depth: usize, state: &Widget) {
     ) {
         out.line(
             depth,
-            format!("in property <string> control-label: {label_expr};"),
+            format!("in property <string> control-label: {};", state.label),
         );
     }
-    match state.control {
-        Checkbox | Switch => out.line(
+    for item in property_templates(state.control) {
+        out.line(
             depth,
-            format!("in-out property <bool> control-checked <=> {widget}.checked;"),
-        ),
-        TextInput | PasswordInput => {
-            out.line(
-                depth,
-                format!("in property <string> control-placeholder: {label_expr};"),
-            );
-            out.line(
-                depth,
-                format!("in-out property <string> control-text <=> {widget}.text;"),
-            );
-            out.line(depth, "callback accepted(string);");
-        }
-        Dropdown => {
-            out.line(depth, "in property <[string]> control-options;");
-            out.line(
-                depth,
-                format!("in-out property <int> control-index <=> {widget}.current-index;"),
-            );
-        }
-        Slider => {
-            out.line(depth, "in property <float> control-minimum: 0;");
-            out.line(depth, "in property <float> control-maximum: 100;");
-            out.line(
-                depth,
-                format!("in-out property <float> control-value <=> {widget}.value;"),
-            );
-        }
-        Progress => out.line(depth, "in property <float> control-progress: 0;"),
-        List => {
-            out.line(depth, "in property <[StandardListViewItem]> control-items;");
-            out.line(
-                depth,
-                format!("in-out property <int> control-index <=> {widget}.current-item;"),
-            );
-        }
-        Table => {
-            out.line(
-                depth,
-                "in property <[[StandardListViewItem]]> control-rows;",
-            );
-            out.line(depth, "in property <[TableColumn]> control-columns;");
-            out.line(
-                depth,
-                format!("in-out property <int> control-index <=> {widget}.current-row;"),
-            );
-        }
-        _ => {}
+            item.replace("@widget", &state.name)
+                .replace("@label", &state.label),
+        );
     }
+}
+
+fn property_templates(control: Control) -> &'static [&'static str] {
+    use Control::*;
+    match control {
+        Checkbox | Switch => &["in-out property <bool> control-checked <=> @widget.checked;"],
+        TextInput | PasswordInput => &[
+            "in property <string> control-placeholder: @label;",
+            "in-out property <string> control-text <=> @widget.text;",
+            "callback accepted(string);",
+        ],
+        Dropdown => &[
+            "in property <[string]> control-options;",
+            "in-out property <int> control-index <=> @widget.current-index;",
+        ],
+        Slider => &[
+            "in property <float> control-minimum: 0;",
+            "in property <float> control-maximum: 100;",
+            "in-out property <float> control-value <=> @widget.value;",
+        ],
+        Progress => &["in property <float> control-progress: 0;"],
+        List => &[
+            "in property <[StandardListViewItem]> control-items;",
+            "in-out property <int> control-index <=> @widget.current-item;",
+        ],
+        Table => &[
+            "in property <[[StandardListViewItem]]> control-rows;",
+            "in property <[TableColumn]> control-columns;",
+            "in-out property <int> control-index <=> @widget.current-row;",
+        ],
+        _ => &[],
+    }
+}
+
+struct Model {
+    binding: &'static str,
+    event: Option<(&'static str, &'static str, &'static str)>,
+}
+
+fn model(control: Control) -> Option<Model> {
+    use Control::*;
+    let (binding, event) = match control {
+        Dropdown => (
+            "model: root.control-options;",
+            Some(("selected", "value", "value")),
+        ),
+        Slider => (
+            "minimum: root.control-minimum; maximum: root.control-maximum;",
+            Some(("changed", "value", r#""\{value}""#)),
+        ),
+        Progress => ("progress: root.control-progress;", None),
+        List => (
+            "model: root.control-items;",
+            Some(("current-item-changed", "index", r#""\{index}""#)),
+        ),
+        Table => (
+            "rows: root.control-rows; columns: root.control-columns;",
+            Some(("current-row-changed", "index", r#""\{index}""#)),
+        ),
+        _ => return None,
+    };
+    Some(Model { binding, event })
 }
 
 fn custom(out: &mut Source, depth: usize, state: &Widget) {

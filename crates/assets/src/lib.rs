@@ -197,43 +197,58 @@ fn view_box(node: Node<'_, '_>) -> Option<[f64; 4]> {
 
 fn native_path(svg: &Document<'_>) -> Option<Resource> {
     let root = svg.root_element();
-    let mut nodes = root.descendants().skip(1).filter(Node::is_element);
-    let mut node = nodes.next()?;
-    while node.has_tag_name(("http://www.w3.org/2000/svg", "g")) && node.attributes().len() == 0 {
-        node = nodes.next()?;
-    }
-    if node.tag_name().name() != "path"
-        || nodes.next().is_some()
-        || root
-            .attributes()
-            .any(|a| !matches!(a.name(), "width" | "height" | "viewBox" | "fill"))
-        || node
-            .attributes()
-            .any(|a| !matches!(a.name(), "transform" | "d" | "fill"))
-        || node
-            .attribute("transform")
-            .is_some_and(|v| v != "matrix(1 0 0 1 0 0)")
-    {
-        return None;
-    }
-    let fill = node.attribute("fill")?;
-    let digits = fill.strip_prefix('#')?;
-    if !matches!(digits.len(), 6 | 8) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let commands = node.attribute("d")?;
-    if commands.len() > 32_768
-        || !commands
-            .bytes()
-            .all(|b| b.is_ascii_digit() || b"MmLlHhVvCcSsQqTtAaZzEe.,+- \r\n\t".contains(&b))
-    {
-        return None;
-    }
-    Some(Resource::Path {
+    let path = single_path(root)?;
+    let view = view_box(root)?;
+    let fill = path.attribute("fill")?;
+    let commands = path.attribute("d")?;
+    let valid = [
+        supported_path_attributes(root, path),
+        valid_path_color(fill),
+        valid_commands(commands),
+    ];
+    valid.into_iter().all(|item| item).then(|| Resource::Path {
         commands: commands.into(),
         fill: fill.into(),
-        view: view_box(root)?,
+        view,
     })
+}
+
+fn single_path<'a, 'input>(root: Node<'a, 'input>) -> Option<Node<'a, 'input>> {
+    let mut elements = root.descendants().skip(1).filter(Node::is_element);
+    let path = elements.find(|node| !plain_group(*node))?;
+    let only_path = elements.next().is_none() && path.tag_name().name() == "path";
+    only_path.then_some(path)
+}
+
+fn plain_group(node: Node<'_, '_>) -> bool {
+    node.has_tag_name(("http://www.w3.org/2000/svg", "g")) && node.attributes().len() == 0
+}
+
+fn supported_path_attributes(root: Node<'_, '_>, path: Node<'_, '_>) -> bool {
+    let root_supported = root
+        .attributes()
+        .all(|a| matches!(a.name(), "width" | "height" | "viewBox" | "fill"));
+    let path_supported = path
+        .attributes()
+        .all(|a| matches!(a.name(), "transform" | "d" | "fill"));
+    let untransformed = path
+        .attribute("transform")
+        .is_none_or(|v| v == "matrix(1 0 0 1 0 0)");
+    root_supported && path_supported && untransformed
+}
+
+fn valid_path_color(color: &str) -> bool {
+    color.strip_prefix('#').is_some_and(|digits| {
+        matches!(digits.len(), 6 | 8) && digits.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
+fn valid_commands(commands: &str) -> bool {
+    let alphabet = b"MmLlHhVvCcSsQqTtAaZzEe.,+- \r\n\t";
+    commands.len() <= 32_768
+        && commands
+            .bytes()
+            .all(|b| b.is_ascii_digit() || alphabet.contains(&b))
 }
 
 /// Accept an explicitly supplied standalone OpenType or TrueType font.

@@ -15,8 +15,9 @@ def command(name, /, **params):
     return {"command": name, "params": params}
 
 
-def layer(kind, name, /, *dimensions, children=None, **props):
+def layer(kind, name, /, *dimensions, **props):
     width, height = dimensions or (None, None)
+    children = props.pop("children", None)
     return {key: value for key, value in {
         "type": kind, "name": name, "width": width, "height": height,
         "children": children, "props": props,

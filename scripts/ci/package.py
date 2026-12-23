@@ -21,12 +21,14 @@ def payload_files(options):
     if options.binary:
         files.append((options.binary, options.binary.name))
     else:
-        for name in ("figcraft-plugin.json", "fig2slint_plugin.wasm"):
-            files.append((options.plugin / name, name))
-        for resource in sorted((options.plugin / "assets").rglob("*")):
-            if resource.is_file():
-                files.append((resource, resource.relative_to(options.plugin)))
+        files.extend(plugin_files(options.plugin))
     return files
+
+
+def plugin_files(directory):
+    fixed = [(directory / name, name) for name in ("figcraft-plugin.json", "fig2slint_plugin.wasm")]
+    resources = sorted((directory / "assets").rglob("*"))
+    return fixed + [(file, file.relative_to(directory)) for file in resources if file.is_file()]
 
 
 def main():

@@ -133,7 +133,7 @@ impl<'a, 'design, 'scope> Writer<'a, 'design, 'scope> {
                 self.explicit_limits(node, axis);
             }
             let flow = parent.layout.as_ref().unwrap().flow;
-            if cross && sizing == Size::Fill && crossing(flow, axis) {
+            if cross_axis_stretch(cross, sizing, flow, axis) {
                 self.out
                     .line(self.depth, "cross-axis-self-alignment: stretch;");
             }
@@ -322,10 +322,11 @@ fn intrinsic_size(node: &Node, size: &str) -> Option<String> {
     None
 }
 
-fn crossing(flow: Flow, axis: Axis) -> bool {
+fn cross_axis_stretch(cross: bool, sizing: Size, flow: Flow, axis: Axis) -> bool {
     matches!(
-        (flow, axis),
-        (Flow::Horizontal, Axis::Vertical) | (Flow::Vertical, Axis::Horizontal)
+        (cross, sizing, flow, axis),
+        (true, Size::Fill, Flow::Horizontal, Axis::Vertical)
+            | (true, Size::Fill, Flow::Vertical, Axis::Horizontal)
     )
 }
 

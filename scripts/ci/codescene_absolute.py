@@ -19,9 +19,16 @@ def threshold_failures(rows):
             failures.append(f"{path}: score unavailable ({error})")
             continue
         if value <= MINIMUM:
-            findings = ", ".join(sorted({finding["category"] for finding in row["review"]}))
-            failures.append(f"{path}: {value} ({findings})")
+            failures.append(f"{path}: {value} ({findings_summary(row['review'])})")
     return failures
+
+
+def findings_summary(findings):
+    groups = []
+    for finding in findings:
+        titles = ", ".join(item["title"] for item in finding.get("functions", []))
+        groups.append(f"{finding['category']} [{titles}]" if titles else finding["category"])
+    return "; ".join(groups)
 
 
 def cloud_report(revision):
