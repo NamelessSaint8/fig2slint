@@ -1,0 +1,15 @@
+[package]
+name = "fig2slint-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+fig2slint-core.workspace = true
+fig2slint-figcraft.workspace = true
+fig2slint-codegen.workspace = true

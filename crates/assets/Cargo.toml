@@ -1,0 +1,13 @@
+[package]
+name = "fig2slint-assets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+roxmltree.workspace = true
+image.workspace = true
+ttf-parser.workspace = true
+sha2.workspace = true
+fig2slint-core.workspace = true

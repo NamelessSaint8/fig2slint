@@ -1,0 +1,30 @@
+[package]
+name = "fig2slint-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "fig2slint"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+fs2.workspace = true
+similar.workspace = true
+fig2slint-core.workspace = true
+fig2slint-figcraft.workspace = true
+fig2slint-codegen.workspace = true
+fig2slint-assets.workspace = true
+fig2slint-validation.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+image.workspace = true
+slint = { workspace = true, features = ["compat-1-2", "std", "renderer-software", "software-renderer-path"] }
+slint-interpreter = { workspace = true, features = ["compat-1-2", "renderer-software"] }
+spin_on.workspace = true

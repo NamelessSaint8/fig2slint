@@ -1,0 +1,12 @@
+[package]
+name = "fig2slint-codegen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+fig2slint-core.workspace = true
+fig2slint-assets.workspace = true

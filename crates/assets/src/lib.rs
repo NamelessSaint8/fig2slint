@@ -1,0 +1,286 @@
+//! Validate design assets and give every emitted resource a content-addressed path.
+use anyhow::{Context, Result, bail, ensure};
+use fig2slint_core::{Asset, Files, MAX_ASSET};
+use image::{ImageFormat, ImageReader};
+use roxmltree::{Document, Node, ParsingOptions};
+use sha2::{Digest, Sha256};
+use std::io::Cursor;
+
+pub fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+#[derive(Debug)]
+pub enum Resource {
+    File(String),
+    Path {
+        commands: String,
+        fill: String,
+        view: [f64; 4],
+    },
+}
+
+pub fn prepare(asset: &Asset, files: &mut Files) -> Result<Resource> {
+    ensure!(
+        !asset.bytes.is_empty() && asset.bytes.len() <= MAX_ASSET,
+        "asset is empty or exceeds the byte limit"
+    );
+    let extension = match asset.format.as_str() {
+        "svg" => {
+            let svg = svg(&asset.bytes)?;
+            if let Some(path) = native_path(&svg) {
+                return Ok(path);
+            }
+            "svg"
+        }
+        "png" => {
+            raster(asset, ImageFormat::Png)?;
+            "png"
+        }
+        "jpg" | "jpeg" => {
+            raster(asset, ImageFormat::Jpeg)?;
+            "jpg"
+        }
+        "webp" => {
+            raster(asset, ImageFormat::WebP)?;
+            "webp"
+        }
+        other => bail!("unsupported asset format {other:?}"),
+    };
+    let path = format!("assets/{}.{extension}", digest(&asset.bytes));
+    files
+        .entry(path.clone())
+        .or_insert_with(|| asset.bytes.clone());
+    Ok(Resource::File(path))
+}
+
+fn raster(asset: &Asset, expected: ImageFormat) -> Result<()> {
+    let reader = ImageReader::new(Cursor::new(&asset.bytes)).with_guessed_format()?;
+    ensure!(
+        reader.format() == Some(expected),
+        "image format does not match the bytes"
+    );
+    let (width, height) = reader.into_dimensions()?;
+    ensure!(
+        width > 0
+            && height > 0
+            && width <= 8192
+            && height <= 8192
+            && u64::from(width) * u64::from(height) <= 16_777_216,
+        "image exceeds the pixel limit"
+    );
+    Ok(())
+}
+
+fn svg(bytes: &[u8]) -> Result<Document<'_>> {
+    let options = ParsingOptions {
+        allow_dtd: false,
+        nodes_limit: 16_384,
+        ..ParsingOptions::default()
+    };
+    let doc = Document::parse_with_options(std::str::from_utf8(bytes)?, options)?;
+    let root = doc.root_element();
+    ensure!(
+        root.tag_name().name() == "svg",
+        "asset does not contain an SVG root"
+    );
+    let bounds = view_box(root).context("SVG requires a bounded viewBox")?;
+    ensure!(
+        bounds[2] <= 8192.0 && bounds[3] <= 8192.0 && bounds[2] * bounds[3] <= 16_777_216.0,
+        "SVG exceeds the pixel limit"
+    );
+    for key in ["width", "height"] {
+        if let Some(value) = root.attribute(key) {
+            ensure!(
+                value
+                    .trim_end_matches("px")
+                    .parse::<f64>()
+                    .is_ok_and(|n| n > 0.0 && n <= 8192.0),
+                "invalid SVG size"
+            );
+        }
+    }
+    for node in doc.descendants().filter(Node::is_element) {
+        ensure!(
+            node.ancestors().take(65).count() < 65,
+            "SVG nesting is too deep"
+        );
+        let tag = node.tag_name();
+        ensure!(
+            tag.namespace()
+                .is_none_or(|v| v == "http://www.w3.org/2000/svg"),
+            "unsupported SVG namespace"
+        );
+        ensure!(
+            matches!(
+                tag.name(),
+                "svg"
+                    | "g"
+                    | "path"
+                    | "rect"
+                    | "circle"
+                    | "ellipse"
+                    | "line"
+                    | "polyline"
+                    | "polygon"
+                    | "defs"
+                    | "linearGradient"
+                    | "radialGradient"
+                    | "stop"
+                    | "clipPath"
+                    | "mask"
+                    | "symbol"
+                    | "use"
+                    | "title"
+                    | "desc"
+            ),
+            "unsupported SVG element {}",
+            tag.name()
+        );
+        for attr in node.attributes() {
+            let name = attr.name();
+            let v = attr.value().trim();
+            ensure!(
+                !name.starts_with("on") && name != "style" && name != "base",
+                "unsupported SVG attribute {name}"
+            );
+            if name == "href" {
+                ensure!(fragment(v), "SVG references must name local IDs");
+            }
+            if v.to_ascii_lowercase().contains("url(") {
+                ensure!(
+                    v.strip_prefix("url(")
+                        .and_then(|v| v.strip_suffix(')'))
+                        .is_some_and(fragment),
+                    "SVG paint references must name local IDs"
+                );
+            }
+        }
+    }
+    Ok(doc)
+}
+
+fn fragment(s: &str) -> bool {
+    s.strip_prefix('#').is_some_and(|id| {
+        !id.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-.:".contains(c))
+    })
+}
+
+fn view_box(node: Node<'_, '_>) -> Option<[f64; 4]> {
+    let values = node
+        .attribute("viewBox")?
+        .split(|c: char| c == ',' || c.is_ascii_whitespace())
+        .filter(|v| !v.is_empty())
+        .map(str::parse::<f64>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let view: [f64; 4] = values.try_into().ok()?;
+    (view.iter().all(|n| n.is_finite() && n.abs() <= 1_000_000.0) && view[2] > 0.0 && view[3] > 0.0)
+        .then_some(view)
+}
+
+fn native_path(svg: &Document<'_>) -> Option<Resource> {
+    let root = svg.root_element();
+    let mut nodes = root.descendants().skip(1).filter(Node::is_element);
+    let mut node = nodes.next()?;
+    while node.has_tag_name(("http://www.w3.org/2000/svg", "g")) && node.attributes().len() == 0 {
+        node = nodes.next()?;
+    }
+    if node.tag_name().name() != "path"
+        || nodes.next().is_some()
+        || root
+            .attributes()
+            .any(|a| !matches!(a.name(), "width" | "height" | "viewBox" | "fill"))
+        || node
+            .attributes()
+            .any(|a| !matches!(a.name(), "transform" | "d" | "fill"))
+        || node
+            .attribute("transform")
+            .is_some_and(|v| v != "matrix(1 0 0 1 0 0)")
+    {
+        return None;
+    }
+    let fill = node.attribute("fill")?;
+    let digits = fill.strip_prefix('#')?;
+    if !matches!(digits.len(), 6 | 8) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let commands = node.attribute("d")?;
+    if commands.len() > 32_768
+        || !commands
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b"MmLlHhVvCcSsQqTtAaZzEe.,+- \r\n\t".contains(&b))
+    {
+        return None;
+    }
+    Some(Resource::Path {
+        commands: commands.into(),
+        fill: fill.into(),
+        view: view_box(root)?,
+    })
+}
+
+/// Accept an explicitly supplied standalone OpenType or TrueType font.
+pub fn font(bytes: Vec<u8>) -> Result<(String, Vec<u8>)> {
+    ensure!(bytes.len() <= MAX_ASSET, "font exceeds the byte limit");
+    let extension = match bytes.get(..4) {
+        Some(b"OTTO") => "otf",
+        Some(b"\x00\x01\x00\x00" | b"true") => "ttf",
+        _ => bail!("font must be a standalone TrueType or OpenType face"),
+    };
+    ttf_parser::Face::parse(&bytes, 0).map_err(|e| anyhow::anyhow!("invalid font: {e}"))?;
+    Ok((format!("assets/{}.{extension}", digest(&bytes)), bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asset(svg: &str) -> Asset {
+        Asset {
+            format: "svg".into(),
+            bytes: svg.as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn native_paths_and_svg_deduplication() {
+        let plain = asset(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0 L10 10 Z" fill="#123456"/></svg>"##,
+        );
+        let layered = asset(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/><circle cx="5" cy="5" r="3"/></svg>"#,
+        );
+        let mut output = Files::new();
+        assert!(matches!(
+            prepare(&plain, &mut output).unwrap(),
+            Resource::Path { .. }
+        ));
+        let Resource::File(first) = prepare(&layered, &mut output).unwrap() else {
+            panic!("expected an asset")
+        };
+        let Resource::File(second) = prepare(&layered, &mut output).unwrap() else {
+            panic!("expected an asset")
+        };
+        assert_eq!(first, second);
+        assert_eq!(output.len(), 1);
+    }
+
+    #[test]
+    fn asset_references_cannot_read_local_or_remote_files() {
+        for markup in [
+            r#"<use href="../private.svg"/>"#,
+            r#"<path fill="url(https://invalid.example/image.svg)"/>"#,
+            r#"<script>alert(1)</script>"#,
+            r#"<path onload="anything"/>"#,
+        ] {
+            let mut output = Files::new();
+            let a = asset(&format!(r#"<svg viewBox="0 0 10 10">{markup}</svg>"#));
+            assert!(prepare(&a, &mut output).is_err());
+            assert!(output.is_empty());
+        }
+    }
+}

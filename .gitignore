@@ -1,0 +1,6 @@
+/target/
+/dist/
+.DS_Store
+.fig2slint.sync
+.fig2slint-stage-*/
+**/target/

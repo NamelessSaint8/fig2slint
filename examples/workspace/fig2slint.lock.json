@@ -1,0 +1,216 @@
+{
+  "format": 1,
+  "symbols": {
+    "06d96e4bc0c41b02e83c0124da8b7cf7": {
+      "name": "UiSettingsc1078b3bf2af",
+      "stem": "settings-c1078b3bf2af"
+    },
+    "183b4f0f7eaf6b54e6ca79831d12ff53": {
+      "name": "UiPrimaryActionae11d7aaf341",
+      "stem": "primary-action-ae11d7aaf341"
+    },
+    "394f1b06ce039a999ccde31cb5207274": {
+      "name": "UiProgress85d24cbf35f5",
+      "stem": "progress-85d24cbf35f5"
+    },
+    "4359af669b08693e87ab9d4b2edb4380": {
+      "name": "UiRadioOption8853ae1b7093",
+      "stem": "radio-option-8853ae1b7093"
+    },
+    "515da5ee9c5d3f897ffdc354ca2b0f2a": {
+      "name": "UiListModel0c5e68495e31",
+      "stem": "list-model-0c5e68495e31"
+    },
+    "6151d58db3cc8201e4bdf0bbe31581a8": {
+      "name": "UiLogin7e8f4efa8430",
+      "stem": "login-7e8f4efa8430"
+    },
+    "62275dd5b22192aab3c3ea6c0d864065": {
+      "name": "UiEmailField41be2f101af2",
+      "stem": "email-field-41be2f101af2"
+    },
+    "6a79e65fdb2bc5b2d3ecb6942418289e": {
+      "name": "UiRememberMe7ec34e7f4d06",
+      "stem": "remember-me-7ec34e7f4d06"
+    },
+    "76f85da960235a9e7a81d64330820c3e": {
+      "name": "UiMetricCard48dec7414988",
+      "stem": "metric-card-48dec7414988"
+    },
+    "7a38db05fb57cae507f059ded64c872b": {
+      "name": "UiPasswordField86a5c2a7df17",
+      "stem": "password-field-86a5c2a7df17"
+    },
+    "80115db8c881563e4ce4c947c9c153e5": {
+      "name": "UiStatusCard49db4fda7079",
+      "stem": "status-card-49db4fda7079"
+    },
+    "83269e936a535a26d92403fc14fb9710": {
+      "name": "UiHelpOverlay369e3603e2e4",
+      "stem": "help-overlay-369e3603e2e4"
+    },
+    "84f77fd8a04a968047fd49ce6ef0c39d": {
+      "name": "UiDashboard3e70ded9bd61",
+      "stem": "dashboard-3e70ded9bd61"
+    },
+    "85b333ecc535b7b60e437dfaad2d01d6": {
+      "name": "UiNotificationSwitchef924238111e",
+      "stem": "notification-switch-ef924238111e"
+    },
+    "901f906f730207097888d8ce4dac5239": {
+      "name": "UiConfirmationPanele1c30b476e6d",
+      "stem": "confirmation-panel-e1c30b476e6d"
+    },
+    "b1ea8eecd82a68e86af6ed35fd2059f6": {
+      "name": "UiThemePicker5cf1fafeb46c",
+      "stem": "theme-picker-5cf1fafeb46c"
+    },
+    "c34ba54d4260773940c551d9dad4569f": {
+      "name": "UiExampleTabs9092ba46718b",
+      "stem": "example-tabs-9092ba46718b"
+    },
+    "c3afa6019c985ab314bb7c4c0350887b": {
+      "name": "UiVolumefd11962f233c",
+      "stem": "volume-fd11962f233c"
+    },
+    "d1d8bf678029f8b66474d7e9c6a6828e": {
+      "name": "UiNavigationLink6b40d954b830",
+      "stem": "navigation-link-6b40d954b830"
+    },
+    "d56b9baaacefa1dc1568a2efad18412c": {
+      "name": "UiTableModel7bc5e621ec47",
+      "stem": "table-model-7bc5e621ec47"
+    },
+    "ed1e3a69e838f1cc5259eea7175d81b3": {
+      "name": "UiHelpLabel153ade08e5f4",
+      "stem": "help-label-153ade08e5f4"
+    }
+  },
+  "files": {
+    "assets/d63e02d953d9cf4d665b5720f88d9d821563767c8bc5fc113f40120062a204b8.png": {
+      "node": "asset",
+      "sha256": "d63e02d953d9cf4d665b5720f88d9d821563767c8bc5fc113f40120062a204b8"
+    },
+    "ui/app.slint": {
+      "node": "application",
+      "sha256": "429f4315c16891050c8aa5ab8c89b9452f0c0329686ca4ec21c3f49ea80aac53"
+    },
+    "ui/generated/components/confirmation-panel-e1c30b476e6d.slint": {
+      "node": "901f906f730207097888d8ce4dac5239",
+      "sha256": "e84f9780e629608a3de20ce238b1b8f79f430a1f64a0bbbd315307682964cf93"
+    },
+    "ui/generated/components/email-field-41be2f101af2.slint": {
+      "node": "62275dd5b22192aab3c3ea6c0d864065",
+      "sha256": "5642001dd8258856764c70d311e434b7ee306953c868763af87ef6d3a4c62303"
+    },
+    "ui/generated/components/example-tabs-9092ba46718b.slint": {
+      "node": "c34ba54d4260773940c551d9dad4569f",
+      "sha256": "59e758477199aa2cb4175d5ebb7c1067aecf9922d1008898b0b6f92de766f476"
+    },
+    "ui/generated/components/help-label-153ade08e5f4.slint": {
+      "node": "ed1e3a69e838f1cc5259eea7175d81b3",
+      "sha256": "3d08a2570cc5146604ad0a298cdaefee92a2eefde0b77c8da86a70c7544931c6"
+    },
+    "ui/generated/components/help-overlay-369e3603e2e4.slint": {
+      "node": "83269e936a535a26d92403fc14fb9710",
+      "sha256": "de8c9d82b0869bacc385dafd6e0dc2834f8f70d6f0478e835c1c981c3a4a862b"
+    },
+    "ui/generated/components/list-model-0c5e68495e31.slint": {
+      "node": "515da5ee9c5d3f897ffdc354ca2b0f2a",
+      "sha256": "c8252f0daaf9d36b46e3e3e5c9d77722e03b960b7d63ba14293379f92334371a"
+    },
+    "ui/generated/components/metric-card-48dec7414988.slint": {
+      "node": "76f85da960235a9e7a81d64330820c3e",
+      "sha256": "3ecbd4239f683c255bb4b309bda93b6eacfead7dfee731bcba0aa1437d2c1653"
+    },
+    "ui/generated/components/navigation-link-6b40d954b830.slint": {
+      "node": "d1d8bf678029f8b66474d7e9c6a6828e",
+      "sha256": "1641ed482568a2e92f6ace25e0f18d425ade9ee0058ced58ffa70668bfdc5daa"
+    },
+    "ui/generated/components/notification-switch-ef924238111e.slint": {
+      "node": "85b333ecc535b7b60e437dfaad2d01d6",
+      "sha256": "f301d605469abd233b26572f971b158cc8c158ad0e7a26ec5616587aac9e1b95"
+    },
+    "ui/generated/components/password-field-86a5c2a7df17.slint": {
+      "node": "7a38db05fb57cae507f059ded64c872b",
+      "sha256": "a008898aa28e4d550ea0dcdb42ff3b730ba2ae0ce852eaa078307fa9c19b3e70"
+    },
+    "ui/generated/components/primary-action-ae11d7aaf341.slint": {
+      "node": "183b4f0f7eaf6b54e6ca79831d12ff53",
+      "sha256": "c319d91c753543c8ec1c3ee34aa21e50c70d90771557ef1c6cf9c72c7c4efca3"
+    },
+    "ui/generated/components/progress-85d24cbf35f5.slint": {
+      "node": "394f1b06ce039a999ccde31cb5207274",
+      "sha256": "59e092b8a847e3e138e0d77abf572b76b08a4d69e8271445e58f85486b28dd22"
+    },
+    "ui/generated/components/radio-option-8853ae1b7093.slint": {
+      "node": "4359af669b08693e87ab9d4b2edb4380",
+      "sha256": "688894b8707aeffd4c9c60d8c27cb3241e1b48f43626b95514937381adaae581"
+    },
+    "ui/generated/components/remember-me-7ec34e7f4d06.slint": {
+      "node": "6a79e65fdb2bc5b2d3ecb6942418289e",
+      "sha256": "9d4bdd1bf4080029fad2f663c8019bd7744ea5037e70b1161ccbd6c2dbbd4008"
+    },
+    "ui/generated/components/status-card-49db4fda7079.slint": {
+      "node": "80115db8c881563e4ce4c947c9c153e5",
+      "sha256": "4de8f98c6f2fa291f976a841ae62f31fa8375bf66a19bf6220e4b4782ac198f1"
+    },
+    "ui/generated/components/table-model-7bc5e621ec47.slint": {
+      "node": "d56b9baaacefa1dc1568a2efad18412c",
+      "sha256": "b031bf57cc48dcf9c7cd01041372a2247c3cb9724b2af9d30a86cb57f5dc0592"
+    },
+    "ui/generated/components/theme-picker-5cf1fafeb46c.slint": {
+      "node": "b1ea8eecd82a68e86af6ed35fd2059f6",
+      "sha256": "1e13bbcb617114922c3cdfb37d25020bbdce261700d0132c04f3195016a0653a"
+    },
+    "ui/generated/components/volume-fd11962f233c.slint": {
+      "node": "c3afa6019c985ab314bb7c4c0350887b",
+      "sha256": "c78c954e75f99f81ef86c9154f21b7f518895498f1f629409b7a45d52e296cdf"
+    },
+    "ui/generated/screens/dashboard-3e70ded9bd61.slint": {
+      "node": "84f77fd8a04a968047fd49ce6ef0c39d",
+      "sha256": "89f99eabcc87d7a53b97f4c78bad91dfdff139d9506e2dd1869462de661c2dbd"
+    },
+    "ui/generated/screens/login-7e8f4efa8430.slint": {
+      "node": "6151d58db3cc8201e4bdf0bbe31581a8",
+      "sha256": "184e42d905affea8386b05311910138eb8cf2302fe257a5217dabb5cf652642b"
+    },
+    "ui/generated/screens/settings-c1078b3bf2af.slint": {
+      "node": "06d96e4bc0c41b02e83c0124da8b7cf7",
+      "sha256": "e0aa723b0a5e6c2547e636290f1052ab29a38df4e752138eb83018157996def7"
+    },
+    "ui/generated/themes/tokens.slint": {
+      "node": "design-tokens",
+      "sha256": "6a00053e358d768e3cad5c65202f05bc9c886da49cc280677077a17158e56df9"
+    }
+  },
+  "screens": [
+    {
+      "id": "84f77fd8a04a968047fd49ce6ef0c39d",
+      "source": "2",
+      "label": "Dashboard",
+      "file": "ui/generated/screens/dashboard-3e70ded9bd61.slint",
+      "preview": "UiDashboard3e70ded9bd61ScreenPreview",
+      "width": 880,
+      "height": 600
+    },
+    {
+      "id": "06d96e4bc0c41b02e83c0124da8b7cf7",
+      "source": "12",
+      "label": "Settings",
+      "file": "ui/generated/screens/settings-c1078b3bf2af.slint",
+      "preview": "UiSettingsc1078b3bf2afScreenPreview",
+      "width": 740,
+      "height": 480
+    },
+    {
+      "id": "6151d58db3cc8201e4bdf0bbe31581a8",
+      "source": "19",
+      "label": "Login",
+      "file": "ui/generated/screens/login-7e8f4efa8430.slint",
+      "preview": "UiLogin7e8f4efa8430ScreenPreview",
+      "width": 540,
+      "height": 460
+    }
+  ]
+}

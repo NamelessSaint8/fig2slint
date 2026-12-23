@@ -1,0 +1,13 @@
+[package]
+name = "fig2slint-validation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+image.workspace = true
+serde.workspace = true
+spin_on.workspace = true
+slint = { workspace = true, features = ["compat-1-2", "renderer-software", "software-renderer-path", "std"] }
+slint-interpreter = { workspace = true, features = ["compat-1-2", "renderer-software"] }

@@ -1,0 +1,14 @@
+{
+  "id": "dev.fig2slint.export",
+  "name": "Fig2Slint",
+  "version": "0.1.0",
+  "description": "Preview Slint code and export a local snapshot for conversion and synchronization.",
+  "main": "fig2slint_plugin.wasm",
+  "api": 4,
+  "permissions": {
+    "access": "read",
+    "commands": ["inspect.designContext", "variable.list", "page.list", "style.list", "codeConnect.list", "node.get", "image.data"],
+    "saveFile": true
+  },
+  "commands": [{"id": "panel", "label": "Export to Slint…"}]
+}
