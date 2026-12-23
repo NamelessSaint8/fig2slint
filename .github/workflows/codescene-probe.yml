@@ -52,3 +52,11 @@ jobs:
           "$cs" review --output-format jsonl "$staged:./scripts/codehealth_probe.py" | jq -c '{path,score}'
           git diff --cached --name-only -z | "$cs" delta --staged --error-on-warnings --output-format json --include-metadata --file-list - --null | jq .
           "$cs" delta --output-format json --include-metadata --file __fig2slint_no_scorable_change__ "$base" HEAD | jq .
+      - name: Verify ability to start a CodeScene project analysis
+        if: always()
+        env:
+          CS_ACCESS_TOKEN: ${{ secrets.CS_ACCESS_TOKEN }}
+        run: |
+          code=$(curl -sS -o "$RUNNER_TEMP/codescene-trigger.json" -w '%{http_code}' --request POST             --header "Authorization: Bearer $CS_ACCESS_TOKEN" https://api.codescene.io/v2/projects/89645/run-analysis)
+          echo "CodeScene analysis trigger HTTP $code"
+          jq -c 'keys' "$RUNNER_TEMP/codescene-trigger.json"
