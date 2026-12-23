@@ -45,3 +45,10 @@ jobs:
             jq '{id, revisions:.analysis_repo_revisions, average:.high_level_metrics.code_health_weighted_average_current, worst:.high_level_metrics.code_health_now_worst_performer}'
           curl -fsS -H "Authorization: Bearer $CS_ACCESS_TOKEN" "$api/analyses/latest/files" |
             jq '{page, keys:(.files[0]|keys), example:[.files[] | select((.name // "")=="lib.rs") | {name,path,code_health,lines_of_code}][0]}'
+          base=$(git rev-list --max-parents=0 HEAD)
+          "$cs" review --output-format jsonl "$base:./crates/core/src/lib.rs" "HEAD:./scripts/test-plugin.py" |
+            jq -c '{path,score,review}'
+          staged=$(git write-tree)
+          "$cs" review --output-format jsonl "$staged:./scripts/codehealth_probe.py" | jq -c '{path,score}'
+          git diff --cached --name-only -z | "$cs" delta --staged --error-on-warnings --output-format json --include-metadata --file-list - --null | jq .
+          "$cs" delta --output-format json --include-metadata --file __fig2slint_no_scorable_change__ "$base" HEAD | jq .
