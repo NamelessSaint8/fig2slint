@@ -4,14 +4,29 @@ import json
 from codescene_common import git_names, is_source, review, run, score
 
 
+def finding_regressions(results):
+    improvements = {"fixed", "improved", "unchanged"}
+    findings = ((item["name"], finding) for item in results for finding in item["findings"])
+    for path, finding in findings:
+        decisions = {change["change-type"] for change in [finding, *finding["change-details"]]}
+        if decisions - improvements:
+            yield f"{path}: {finding['category']}"
+
+
 def delta_metadata(document, expected):
     metadata = document["metadata"]
     actual = metadata["checked-file-count"]
     if actual != expected or metadata["code-health-eligible-file-count"] != actual:
         raise ValueError(f"CodeScene delta checked {actual} of {expected} expected files")
-    allowed = {"no-issues-found"} if expected else {"no-issues-found", "no-files-modified"}
-    if metadata["status"] not in allowed or document["results"]:
-        raise ValueError(f"CodeScene delta reported {metadata['status']}: {document['results']}")
+    allowed = {"no-issues-found", "issues-found"} if expected else {"no-issues-found", "no-files-modified"}
+    results = document["results"]
+    if metadata["status"] not in allowed or not isinstance(results, list):
+        raise ValueError(f"Unexpected CodeScene delta status: {metadata['status']}")
+    if (metadata["status"] == "issues-found") != bool(results):
+        raise ValueError("CodeScene delta status disagrees with its findings")
+    regressions = list(finding_regressions(results))
+    if regressions:
+        raise ValueError(f"CodeScene delta reported regressions: {', '.join(regressions)}")
 
 
 def changed_paths(baseline, head):

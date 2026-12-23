@@ -12,7 +12,7 @@ The two independent Actions jobs use the following evidence.
 
 | Job | Required result |
 | --- | --- |
-| CodeScene delta | The CLI reports zero findings. The workflow checks scope metadata and compares the before and after scores of modified or renamed source files. A score drop fails even if CodeScene's delta heuristics report no findings. |
+| CodeScene delta | The CLI reports zero regressions. The workflow verifies scope metadata, rejects new or worsened findings, and compares the before and after scores of modified or renamed source files. CodeScene includes fixed and improved findings in its delta report. A score drop also fails when it has no corresponding finding. |
 | CodeScene absolute | Every tracked scorable first-party file must exceed 9.75. The repository-wide worst-file score must independently exceed 9.75, which prevents a high-scoring file from compensating for any other file. On `main` and release tags, the CodeScene Cloud project average must also exceed 9.75 and its analysis must match the checked-out revision. |
 
 The goal is 10.0. Both checks fail on missing scores, missing expected files, mismatched delta counts, authentication errors, or analyzer errors. The CodeScene Cloud project is `89645`. Cloud analysis can lag pushes, so the check polls for the matching revision for up to four minutes. [CodeScene public API](https://api.codescene.io/v2/docs)
