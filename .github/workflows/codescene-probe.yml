@@ -59,4 +59,4 @@ jobs:
         run: |
           code=$(curl -sS -o "$RUNNER_TEMP/codescene-trigger.json" -w '%{http_code}' --request POST             --header "Authorization: Bearer $CS_ACCESS_TOKEN" https://api.codescene.io/v2/projects/89645/run-analysis)
           echo "CodeScene analysis trigger HTTP $code"
-          jq -c 'keys' "$RUNNER_TEMP/codescene-trigger.json"
+          jq -c '{ok, idType:(.id|type), refType:(.ref|type)}' "$RUNNER_TEMP/codescene-trigger.json"
